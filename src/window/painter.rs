@@ -471,7 +471,7 @@ mod tests {
                 motion: Motion::default(),
                 beat: Beat::default(),
                 // Built in, so the result doesn't depend on the desktop.
-                theme: theme::all().into_iter().find(|t| t.name == "Neon").unwrap(),
+                theme: theme::for_tests().swap_remove(0),
                 calm: false,
             }
         }
@@ -530,9 +530,16 @@ mod tests {
     #[test]
     fn a_beat_is_not_a_flash() {
         let Some(mut painter) = painter() else { return };
-        for (visual, name) in VISUALS.iter().enumerate() {
+        let themes = theme::for_tests();
+        for (theme, (visual, name)) in themes.iter().flat_map(|theme| {
+            VISUALS
+                .iter()
+                .enumerate()
+                .map(move |visual| (theme, visual))
+        }) {
             let tone = (0..).map(|i| 0.3 * (i as f32 * 0.02).sin() + 0.1 * (i as f32 * 0.3).sin());
             let mut band = Band::new(tone);
+            band.theme = theme.clone();
             let mut before = 0.0;
             for i in 0..240 {
                 before = brightness(&picture(&mut painter, &band.scene(i), visual));
@@ -540,7 +547,11 @@ mod tests {
             (band.beat.pulse, band.beat.count) = (1.0, 1);
             for i in 240..260 {
                 let now = brightness(&picture(&mut painter, &band.scene(i), visual));
-                assert!((now - before).abs() < 0.1, "{name}: {before} to {now}");
+                assert!(
+                    (now - before).abs() < 0.1,
+                    "{name}, {}: {before} to {now}",
+                    theme.name
+                );
                 band.beat.pulse *= 0.87;
             }
         }

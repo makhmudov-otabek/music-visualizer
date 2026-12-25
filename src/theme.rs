@@ -70,6 +70,18 @@ pub fn all() -> Vec<Theme> {
     themes
 }
 
+/// All built-in themes and a bright one, the same on every computer.
+#[cfg(test)]
+pub fn for_tests() -> Vec<Theme> {
+    let mut themes: Vec<Theme> = all().into_iter().filter(|t| t.name != "Omarchy").collect();
+    themes.push(Theme {
+        name: "Bright",
+        notes: [[30, 90, 230], [130, 50, 180], [200, 30, 40]],
+        background: [255; 3],
+    });
+    themes
+}
+
 /// The colors of the current Omarchy theme.
 fn omarchy() -> Option<Theme> {
     let file = PathBuf::from(std::env::var_os("HOME")?)

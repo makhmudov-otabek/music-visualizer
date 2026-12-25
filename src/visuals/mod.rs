@@ -36,7 +36,7 @@ impl Scene<'_> {
     /// high notes and gets a little brighter. It is kept small, so that nothing flashes.
     fn color(&self, note: f32, light: f32) -> Color {
         let pulse = self.beat.pulse;
-        self.theme.color(note + 0.3 * pulse, light + 0.2 * pulse)
+        self.theme.color(note + 0.15 * pulse, light + 0.1 * pulse)
     }
 }
 
@@ -80,6 +80,7 @@ mod testing {
         pub area: Rect,
         pub beat: Beat,
         pub calm: bool,
+        pub theme: Theme,
     }
 
     impl Stage {
@@ -90,6 +91,8 @@ mod testing {
                 area: Rect::new(0, 0, width, height),
                 beat: Beat::default(),
                 calm: false,
+                // Built in, so the result doesn't depend on the desktop.
+                theme: crate::theme::for_tests().swap_remove(0),
             }
         }
 
@@ -107,7 +110,7 @@ mod testing {
                 motion: self.motion.update([&strengths, &strengths], silent, FRAME),
                 sound: [&self.sound; 2],
                 beat: self.beat,
-                theme: &crate::theme::all()[0],
+                theme: &self.theme,
                 calm: self.calm,
                 passed: FRAME,
             };
@@ -211,20 +214,24 @@ mod tests {
     /// A tenth is what the web accessibility guidelines count as a flash.
     #[test]
     fn a_beat_is_not_a_flash() {
-        for mut visual in all(None) {
-            let mut stage = Stage::new(60, 20);
-            stage.sound = (0..4096).map(|i| (i as f32 * 0.05).sin()).collect();
-            let mut before = 0.0;
-            for _ in 0..200 {
-                before = brightness(&stage.frame(visual.as_mut(), |_| -10.0));
+        for theme in crate::theme::for_tests() {
+            for mut visual in all(None) {
+                let mut stage = Stage::new(60, 20);
+                stage.theme = theme.clone();
+                stage.sound = (0..4096).map(|i| (i as f32 * 0.05).sin()).collect();
+                let mut before = 0.0;
+                for _ in 0..200 {
+                    before = brightness(&stage.frame(visual.as_mut(), |_| -10.0));
+                }
+                stage.beat = Beat {
+                    pulse: 1.0,
+                    count: 1,
+                    tempo: None,
+                };
+                let change = brightness(&stage.frame(visual.as_mut(), |_| -10.0)) - before;
+                let name = visual.name();
+                assert!(change.abs() < 0.1, "{name}, {}: {change}", theme.name);
             }
-            stage.beat = Beat {
-                pulse: 1.0,
-                count: 1,
-                tempo: None,
-            };
-            let change = brightness(&stage.frame(visual.as_mut(), |_| -10.0)) - before;
-            assert!(change.abs() < 0.1, "{}: {change}", visual.name());
         }
     }
 

@@ -50,7 +50,7 @@ impl Visual for Bars {
         for (i, bar) in bars.iter().enumerate() {
             let note = note_at((i as f32 + 0.5) / bars.len() as f32);
             // The bars hop on the beat.
-            let height = bar.height * (0.92 + 0.08 * scene.beat.pulse);
+            let height = bar.height * (0.95 + 0.05 * scene.beat.pulse);
             let peak_row = peak_row(bar.peak, area.height);
             let x = left + i as u16 * step;
             for row in 0..area.height {
