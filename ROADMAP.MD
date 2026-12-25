@@ -48,13 +48,13 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 2: Make it feel right
 
-- [ ] Automatic gain, so quiet and loud songs both fill the screen
-- [ ] Balance bass and treble, so bass doesn't drown out the rest
+- [x] Automatic gain, so quiet and loud songs both fill the screen
+- [x] Balance bass and treble, so bass doesn't drown out the rest
 - [x] Smooth bar tops using partial blocks (`▁▂▃▄▅▆▇█`)
-- [ ] Peak markers that hang for a moment, then fall
-- [ ] Stereo: left and right channel mirrored
-- [ ] Fade to a calm idle animation during silence
-- [ ] Measure the delay between sound and picture, and aim for under 50 ms
+- [x] Peak markers that hang for a moment, then fall
+- [x] Stereo: left and right channel mirrored
+- [x] Fade to a calm idle animation during silence
+- [x] Measure the delay between sound and picture, and aim for under 50 ms
 
 **Done when:** it looks good with any song, without touching a setting.
 
@@ -119,7 +119,8 @@ src/
   main.rs      startup, options, event loop
   capture.rs   finding a device and capturing sound
   signal.rs    test tones and beats
-  analysis.rs  FFT, bars, gain, smoothing
+  analysis.rs  FFT, strength of each bar
+  motion.rs    gain, smoothing, peaks, idle wave
   beat.rs      beats and tempo
   ui.rs        drawing the bars
   visuals/     one file for each style
@@ -144,4 +145,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 2: make it feel right.
+Milestone 3: more to look at.

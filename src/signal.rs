@@ -2,24 +2,27 @@
 
 use std::f32::consts::TAU;
 
+use crate::capture::Frame;
+
 pub const SAMPLE_RATE: u32 = 48_000;
 
-/// A 440 Hz tone that swells and fades every two seconds.
+/// A 440 Hz tone that wanders between the left and the right side every two seconds.
 #[derive(Default)]
 pub struct TestTone {
     sample: u64,
 }
 
 impl Iterator for TestTone {
-    type Item = f32;
+    type Item = Frame;
 
-    fn next(&mut self) -> Option<f32> {
+    fn next(&mut self) -> Option<Frame> {
         // The pattern repeats every two seconds. Starting over then keeps the numbers
         // small and exact.
         let time = (self.sample % (2 * u64::from(SAMPLE_RATE))) as f32 / SAMPLE_RATE as f32;
         self.sample += 1;
-        let volume = 0.5 - 0.5 * (time * TAU / 2.0).cos();
-        Some(0.8 * volume * (time * TAU * 440.0).sin())
+        let right = 0.5 - 0.5 * (time * TAU / 2.0).cos();
+        let wave = 0.8 * (time * TAU * 440.0).sin();
+        Some([(1.0 - right) * wave, right * wave])
     }
 }
 
@@ -28,13 +31,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tone_swells_and_has_the_right_pitch() {
-        let samples: Vec<f32> = TestTone::default().take(2 * SAMPLE_RATE as usize).collect();
-        let loudest = |part: &[f32]| part.iter().fold(0.0_f32, |a, b| a.max(b.abs()));
-        assert!(loudest(&samples[..480]) < 0.01);
-        assert!(loudest(&samples[47_520..48_480]) > 0.79);
+    fn the_tone_wanders_and_has_the_right_pitch() {
+        let frames: Vec<Frame> = TestTone::default().take(2 * SAMPLE_RATE as usize).collect();
+        let loudest = |part: &[Frame], channel: usize| {
+            part.iter().fold(0.0_f32, |a, b| a.max(b[channel].abs()))
+        };
+        let (start, middle) = (&frames[..480], &frames[47_520..48_480]);
+        assert!(loudest(start, 0) > 0.79 && loudest(start, 1) < 0.01);
+        assert!(loudest(middle, 0) < 0.01 && loudest(middle, 1) > 0.79);
         // A wave crosses zero upward once per cycle.
-        let cycles = samples.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0);
+        let both = |frame: Frame| frame[0] + frame[1];
+        let cycles = frames
+            .windows(2)
+            .filter(|w| both(w[0]) < 0.0 && both(w[1]) >= 0.0);
         assert!(cycles.count().abs_diff(880) <= 1);
     }
 }

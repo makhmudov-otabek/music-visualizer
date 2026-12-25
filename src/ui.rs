@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -6,46 +8,67 @@ use ratatui::{
     text::Line,
 };
 
+use crate::motion::Bar;
+
 const BAR_WIDTH: u16 = 2;
 const GAP: u16 = 1;
-/// Colors of the lowest and the highest frequencies.
+/// Colors of the lowest and the highest frequencies, in the middle and at the sides.
 const LOW: (u8, u8, u8) = (70, 130, 255);
 const HIGH: (u8, u8, u8) = (255, 90, 170);
 
-pub fn bar_count(width: u16) -> usize {
-    usize::from((width + GAP) / (BAR_WIDTH + GAP))
+/// How many bars fit for each of the two channels.
+pub fn bars_per_side(width: u16) -> usize {
+    usize::from((width + GAP) / (BAR_WIDTH + GAP) / 2)
 }
 
-pub fn draw(frame: &mut Frame, heights: &[f32], source: &str) {
+/// `delay` is shown when it is given.
+pub fn draw(frame: &mut Frame, bars: &[Bar], source: &str, delay: Option<Duration>) {
     let [bars_area, help_area] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
-    draw_bars(frame.buffer_mut(), bars_area, heights);
+    draw_bars(frame.buffer_mut(), bars_area, bars);
+    let delay = delay.map_or(String::new(), |delay| {
+        format!(" ({} ms)", delay.as_millis())
+    });
     frame.render_widget(
-        Line::from(format!("{source} · q quit")).centered().dim(),
+        Line::from(format!("{source} · d delay{delay} · q quit"))
+            .centered()
+            .dim(),
         help_area,
     );
 }
 
-fn draw_bars(buffer: &mut Buffer, area: Rect, heights: &[f32]) {
-    let used = (heights.len() as u16 * (BAR_WIDTH + GAP)).saturating_sub(GAP);
+fn draw_bars(buffer: &mut Buffer, area: Rect, bars: &[Bar]) {
+    let used = (bars.len() as u16 * (BAR_WIDTH + GAP)).saturating_sub(GAP);
     let left = area.x + area.width.saturating_sub(used) / 2;
-    for (i, height) in heights.iter().enumerate() {
-        let position = i as f32 / (heights.len() - 1).max(1) as f32;
+    for (i, bar) in bars.iter().enumerate() {
+        // From 0 in the middle to 1 at both sides.
+        let side = bars.len() as f32 / 2.0;
+        let position = ((i as f32 + 0.5 - side).abs() / side).min(1.0);
+        let peak_row = peak_row(bar.peak, area.height);
         let x = left + i as u16 * (BAR_WIDTH + GAP);
         for row in 0..area.height {
-            let Some(block) = block(*height, row, area.height) else {
-                break;
-            };
             // Brighter toward the top.
             let light = 0.45 + 0.55 * f32::from(row + 1) / f32::from(area.height);
+            let (symbol, light) = match block(bar.height, row, area.height) {
+                Some(block) => (block, light),
+                None if peak_row == Some(row) => ('▁', 1.0),
+                None => continue,
+            };
             let y = area.bottom() - 1 - row;
             for x in (x..x + BAR_WIDTH).filter(|x| *x < area.right()) {
                 buffer[(x, y)]
-                    .set_char(block)
+                    .set_char(symbol)
                     .set_fg(color(position, light));
             }
         }
     }
+}
+
+/// The row, counted from the bottom, in which a peak is marked.
+fn peak_row(peak: f32, rows: u16) -> Option<u16> {
+    let row = (peak * f32::from(rows)) as u16;
+    // A marker on the ground would only be a leftover.
+    (row > 0).then(|| row.min(rows.saturating_sub(1)))
 }
 
 /// What to draw in a row, counted from the bottom, of a bar with a height from 0 to 1.
@@ -72,10 +95,18 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn screen(width: u16, height: u16, heights: &[f32]) -> String {
+    fn screen(width: u16, height: u16, bars: &[Bar]) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| draw(frame, heights, "Test")).unwrap();
+        terminal
+            .draw(|frame| draw(frame, bars, "Test", Some(Duration::from_millis(31))))
+            .unwrap();
         terminal.backend().to_string()
+    }
+
+    fn bar(height: f32, peak: f32) -> Bar {
+        let mut bar = Bar::default();
+        (bar.height, bar.peak) = (height, peak);
+        bar
     }
 
     #[test]
@@ -89,17 +120,32 @@ mod tests {
 
     #[test]
     fn the_screen_shows_bars_and_help() {
-        let screen = screen(20, 5, &[1.0; 7]);
+        let screen = screen(40, 5, &[bar(1.0, 1.0); 7]);
         assert_eq!(screen.matches('█').count(), 7 * 2 * 4);
-        assert!(screen.contains("Test · q quit"));
+        assert!(screen.contains("Test · d delay (31 ms) · q quit"));
+    }
+
+    #[test]
+    fn peaks_are_marked_above_the_bar() {
+        assert_eq!(peak_row(0.05, 10), None);
+        assert_eq!(peak_row(0.55, 10), Some(5));
+        assert_eq!(peak_row(1.0, 10), Some(9));
+        let apart = screen(20, 5, &[bar(0.25, 0.9)]);
+        assert_eq!(apart.matches('▁').count(), 2);
+        let together = screen(20, 5, &[bar(0.6, 0.6)]);
+        assert_eq!(together.matches('▁').count(), 0);
     }
 
     #[test]
     fn any_size_is_safe() {
         for width in 1..40 {
             for height in 1..6 {
-                screen(width, height, &vec![0.7; bar_count(width)]);
-                screen(width, height, &[1.0; 30]);
+                screen(
+                    width,
+                    height,
+                    &vec![bar(0.4, 0.7); bars_per_side(width) * 2],
+                );
+                screen(width, height, &[bar(1.0, 1.0); 30]);
             }
         }
     }
