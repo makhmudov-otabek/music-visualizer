@@ -1,0 +1,147 @@
+# Music Visualizer Roadmap
+
+Listens to whatever your computer is playing and turns it into moving visuals in the terminal.
+
+Each milestone ends with something you can run. Finish one before starting the next.
+
+## Core decisions
+
+- **It listens to the system, not the microphone.** Every output has a loopback (a "monitor" on Linux) that carries exactly what you hear. No music player needs to be set up.
+- **The terminal comes first, a GPU window later.** The analysis doesn't know how it is drawn, so a window can be added without rewriting it.
+- **Three jobs, kept apart.** One captures sound, one analyzes it, one draws it. The capture callback must never wait: no locks, no memory allocation, no printing.
+- **It works without sound too.** A built-in test signal feeds the same path as real audio, so everything can be tested on any computer and on GitHub.
+- **Sound stays private.** It is analyzed in memory, never recorded and never sent anywhere.
+
+```text
+ sound card ──► capture ──► ring buffer ──► analysis ──► bands, beat ──► drawing
+              (audio thread)                        (main thread, 60 times a second)
+```
+
+**Crates:** `cpal` (audio capture, with its `pulseaudio` feature on Linux, which works with PipeWire too), `rtrb` (lock-free ring buffer), `realfft` (frequency analysis), `ratatui` (terminal drawing), `clap` or simple parsing for options
+
+## Milestone 0: Hear something
+
+- [x] Run `cargo init` in this folder
+- [x] List the audio outputs that can be listened to
+- [x] Capture the default output through its loopback
+- [x] Print a simple loudness meter
+- [x] A clear message when there is no audio device
+- [x] `--test-tone` to run without any audio
+
+**Done when:** the meter moves while music plays and drops to zero when it stops.
+
+**You'll learn:** callbacks, closures, sample formats, audio devices
+
+## Milestone 1: First bars
+
+- [ ] Pass sound from the audio thread through a ring buffer
+- [ ] Turn it into frequencies with an FFT and a Hann window
+- [ ] Group frequencies into bars on a logarithmic scale, the way we hear them
+- [ ] Draw the bars in a full-screen terminal at 60 frames a second
+- [ ] Bars rise fast and fall slowly
+- [ ] Quit with `q` and leave the terminal in a clean state
+- [ ] Tests: a 440 Hz tone lights up the right bar, silence lights up none
+
+**Done when:** bass moves the left side, cymbals move the right side, and it feels in time with the music.
+
+**You'll learn:** threads, lock-free channels, what an FFT does
+
+## Milestone 2: Make it feel right
+
+- [ ] Automatic gain, so quiet and loud songs both fill the screen
+- [ ] Balance bass and treble, so bass doesn't drown out the rest
+- [ ] Smooth bar tops using partial blocks (`▁▂▃▄▅▆▇█`)
+- [ ] Peak markers that hang for a moment, then fall
+- [ ] Stereo: left and right channel mirrored
+- [ ] Fade to a calm idle animation during silence
+- [ ] Measure the delay between sound and picture, and aim for under 50 ms
+
+**Done when:** it looks good with any song, without touching a setting.
+
+**You'll learn:** smoothing, decibels, measuring latency
+
+## Milestone 3: More to look at
+
+- [ ] A `Visual` trait that every style implements
+- [ ] Waveform: the shape of the sound itself
+- [ ] Circle: bars around a ring, drawn with braille dots
+- [ ] Particles: sparks that jump with the music
+- [ ] Waterfall: frequencies over time, scrolling
+- [ ] Switch styles with the arrow keys
+- [ ] Color themes, including one from the current Omarchy theme
+
+**Done when:** you have a favorite style and it isn't the bars.
+
+**You'll learn:** traits, trait objects, drawing with braille characters
+
+## Milestone 4: Feel the beat
+
+- [ ] Detect beats from sudden rises in bass energy
+- [ ] Estimate the tempo in beats per minute
+- [ ] Visuals react to beats: pulses, bursts, color changes
+- [ ] Limit how strongly and how often the screen can flash
+- [ ] A reduced-motion option
+- [ ] Tests with a generated beat at a known tempo
+
+**Done when:** you can tell the beat with the sound turned off.
+
+**You'll learn:** detecting patterns in noisy data, ring histories
+
+## Milestone 5: A GPU window
+
+- [ ] Open a window with `winit` and `wgpu`
+- [ ] Send the bands and the beat to a shader
+- [ ] Two shader visuals with glow and smooth motion
+- [ ] Full screen, resizing and high-DPI screens
+- [ ] Reload shaders while running
+- [ ] Keep the terminal version working without a GPU
+
+**Done when:** `--window` shows something you would put on a second screen at a party.
+
+**You'll learn:** graphics programming, shaders, feature flags
+
+## Milestone 6: Share it
+
+- [ ] Settings file: style, theme, number of bars, sensitivity
+- [ ] Choose the audio device and handle headphones being plugged in or out
+- [ ] README with a recording, and the MIT license
+- [ ] Automatic tests and lint checks on Linux, Windows and macOS
+- [ ] Release files for all three systems
+
+**Done when:** someone else can install it, play a song and see it move.
+
+**You'll learn:** recovering from errors, packaging a program with system libraries
+
+## Planned structure
+
+```text
+src/
+  main.rs      startup, options, event loop
+  capture.rs   finding a device and capturing sound
+  signal.rs    test tones and beats
+  meter.rs     loudness
+  analysis.rs  FFT, bars, gain, smoothing
+  beat.rs      beats and tempo
+  visuals/     one file for each style
+  theme.rs     colors
+  window.rs    the GPU window
+```
+
+Start with fewer files and split them up as they grow.
+
+## Known risks
+
+- **Capturing system sound differs on each system.** Linux uses PipeWire or PulseAudio, Windows has it built in, and macOS needs version 14.6 or newer. Milestone 0 comes first so that any problem shows up early.
+- **Building on Linux needs the ALSA development files.** The program can't be one static file like Terminal Garden.
+- **Fast terminals matter.** Drawing 60 times a second is easy for the program but can be slow in some terminals. The frame rate will be adjustable.
+
+## Later ideas
+
+- Show the current song and its cover
+- Visuals written by users as small scripts
+- Terminal Garden plants that dance to the music
+- Use it as a live desktop wallpaper
+
+## Next step
+
+Milestone 1: the first bars.
