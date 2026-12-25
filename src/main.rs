@@ -2,7 +2,9 @@ mod analysis;
 mod capture;
 mod motion;
 mod signal;
+mod theme;
 mod ui;
+mod visuals;
 
 use std::{
     io,
@@ -26,12 +28,17 @@ use analysis::Analyzer;
 use capture::Frame;
 use motion::Motion;
 use signal::TestTone;
+use visuals::Scene;
 
 const USAGE: &str = "\
-Shows the sound of your computer as moving bars: the left channel on the left, the
-right one on the right, low notes in the middle.
+Shows the sound of your computer as moving pictures: the left channel on the left,
+the right one on the right, low notes in the middle.
 
-Keys: d shows the delay between sound and picture, q quits.
+Keys:
+  left, right     Change the picture
+  up, down        Change the colors
+  d               Show the delay between sound and picture
+  q               Quit
 
 Usage: music-visualizer [options]
 
@@ -216,6 +223,9 @@ fn run(
     let mut last_frame = Instant::now();
     // When sound last arrived, and when it was last loud enough to hear.
     let (mut last_sound, mut last_loud) = (last_frame, last_frame);
+    let mut visuals = visuals::all();
+    let mut themes = theme::all();
+    let (mut visual, mut theme) = (0, 0);
     let mut show_delay = false;
     let mut delay = Duration::ZERO;
     loop {
@@ -240,12 +250,19 @@ fn run(
             }
         }
 
-        let width = terminal.size().map_err(failed)?.width;
-        let count = ui::bars_per_side(width);
+        let visual_now = visuals[visual].as_mut();
+        let [area, _] = ui::areas(terminal.size().map_err(failed)?.into());
+        let count = visual_now.bars_per_side(area);
         let [left, right] = channels.each_mut().map(|channel| channel.strengths(count));
-        let bars = motion.update([&left, &right], now - last_loud > SILENT_AFTER, passed);
+        let scene = Scene {
+            motion: motion.update([&left, &right], now - last_loud > SILENT_AFTER, passed),
+            sound: channels.each_ref().map(Analyzer::recent),
+            theme: &themes[theme],
+            passed,
+        };
+        let shown_delay = show_delay.then_some(delay);
         terminal
-            .draw(|frame| ui::draw(frame, bars, source, show_delay.then_some(delay)))
+            .draw(|frame| ui::draw(frame, visual_now, &scene, source, shown_delay))
             .map_err(failed)?;
         // Averaged over about a second, so the number can be read.
         delay = delay.mul_f32(0.98) + (waited + now.elapsed()).mul_f32(0.02);
@@ -256,6 +273,12 @@ fn run(
         match wait_for_key(now + FRAME).map_err(failed)? {
             Some(Key::Quit) => return Ok(()),
             Some(Key::Delay) => show_delay = !show_delay,
+            Some(Key::Visual(step)) => visual = turn(visual, step, visuals.len()),
+            Some(Key::Theme(step)) => {
+                // The desktop may have changed its colors in the meantime.
+                themes = theme::all();
+                theme = turn(theme, step, themes.len());
+            }
             None => {}
         }
     }
@@ -264,6 +287,14 @@ fn run(
 enum Key {
     Quit,
     Delay,
+    /// Go this many visuals or themes further.
+    Visual(isize),
+    Theme(isize),
+}
+
+/// Goes from one of `count` things to another. After the last one comes the first.
+fn turn(from: usize, step: isize, count: usize) -> usize {
+    from.wrapping_add_signed(step + count as isize) % count
 }
 
 /// Waits for the next frame, or less if a key is pressed.
@@ -279,6 +310,10 @@ fn wait_for_key(next_frame: Instant) -> io::Result<Option<Key>> {
                 _ if ctrl_c => return Ok(Some(Key::Quit)),
                 KeyCode::Char('q') => return Ok(Some(Key::Quit)),
                 KeyCode::Char('d') => return Ok(Some(Key::Delay)),
+                KeyCode::Left => return Ok(Some(Key::Visual(-1))),
+                KeyCode::Right => return Ok(Some(Key::Visual(1))),
+                KeyCode::Up => return Ok(Some(Key::Theme(-1))),
+                KeyCode::Down => return Ok(Some(Key::Theme(1))),
                 _ => {}
             }
         }
@@ -316,7 +351,8 @@ mod tests {
             analyzer.hear(samples.into_iter());
             let bars = analyzer.strengths(20);
             let bars = motion.update([&bars, &bars], false, passed);
-            bars.iter().fold(0.0_f32, |top, bar| top.max(bar.height))
+            let heights = bars.bars().iter().map(|bar| bar.height);
+            heights.fold(0.0, f32::max)
         };
         // The gain already knows the song.
         for start in 0..100 {
@@ -347,6 +383,15 @@ mod tests {
         // Capturing and drawing take about 20 more, and the total should stay below 50.
         assert!(times[0] <= 25 && times[1] <= 25, "{times:?}");
         assert!(times[2] <= 20 && times[3] <= 20, "{times:?}");
+    }
+
+    #[test]
+    fn choices_go_around() {
+        assert_eq!(turn(0, 1, 5), 1);
+        assert_eq!(turn(4, 1, 5), 0);
+        assert_eq!(turn(0, -1, 5), 4);
+        // The list may have become shorter.
+        assert_eq!(turn(3, 1, 3), 1);
     }
 
     #[test]

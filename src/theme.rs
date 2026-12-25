@@ -1,0 +1,125 @@
+//! The colors that everything is drawn with.
+
+use std::path::PathBuf;
+
+use ratatui::style::Color;
+
+type Rgb = [u8; 3];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Theme {
+    pub name: &'static str,
+    /// Colors of low, middle and high notes.
+    notes: [Rgb; 3],
+    /// What faint things fade into.
+    background: Rgb,
+}
+
+impl Theme {
+    /// The color of a note from 0, the lowest, to 1. `light` goes from 0, invisible,
+    /// to 1.
+    pub fn color(&self, note: f32, light: f32) -> Color {
+        let note = note.clamp(0.0, 1.0) * 2.0;
+        let [low, middle, high] = self.notes;
+        let color = if note < 1.0 {
+            mix(low, middle, note)
+        } else {
+            mix(middle, high, note - 1.0)
+        };
+        let [r, g, b] = mix(self.background, color, light.clamp(0.0, 1.0));
+        Color::Rgb(r, g, b)
+    }
+}
+
+fn mix(from: Rgb, to: Rgb, part: f32) -> Rgb {
+    std::array::from_fn(|i| {
+        let (from, to) = (f32::from(from[i]), f32::from(to[i]));
+        (from + (to - from) * part).round() as u8
+    })
+}
+
+/// The themes to choose from. On Omarchy, the colors of the desktop come first.
+pub fn all() -> Vec<Theme> {
+    let built_in = |name, notes| Theme {
+        name,
+        notes,
+        background: [0; 3],
+    };
+    let mut themes = vec![
+        built_in("Neon", [[70, 130, 255], [163, 110, 213], [255, 90, 170]]),
+        built_in("Fire", [[215, 40, 25], [255, 125, 20], [255, 220, 110]]),
+        built_in("Ocean", [[35, 95, 215], [0, 180, 205], [150, 255, 210]]),
+    ];
+    if let Some(theme) = omarchy() {
+        themes.insert(0, theme);
+    }
+    themes
+}
+
+/// The colors of the current Omarchy theme.
+fn omarchy() -> Option<Theme> {
+    let file = PathBuf::from(std::env::var_os("HOME")?)
+        .join(".local/state/omarchy/current/theme/colors.toml");
+    parse_omarchy(&std::fs::read_to_string(file).ok()?)
+}
+
+fn parse_omarchy(text: &str) -> Option<Theme> {
+    let color = |wanted: &str| {
+        text.lines().find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name.trim() == wanted).then(|| parse_color(value))?
+        })
+    };
+    Some(Theme {
+        name: "Omarchy",
+        notes: [color("blue")?, color("magenta")?, color("red")?],
+        background: color("background")?,
+    })
+}
+
+/// Reads a color such as `"#7daea3"`.
+fn parse_color(text: &str) -> Option<Rgb> {
+    let digits = text.trim().trim_matches('"').strip_prefix('#')?;
+    if digits.len() != 6 {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_go_from_low_to_high_notes_and_fade_into_the_background() {
+        let theme = Theme {
+            name: "Test",
+            notes: [[200, 0, 0], [0, 200, 0], [0, 0, 200]],
+            background: [100; 3],
+        };
+        assert_eq!(theme.color(0.0, 1.0), Color::Rgb(200, 0, 0));
+        assert_eq!(theme.color(0.25, 1.0), Color::Rgb(100, 100, 0));
+        assert_eq!(theme.color(0.5, 1.0), Color::Rgb(0, 200, 0));
+        assert_eq!(theme.color(7.0, 7.0), Color::Rgb(0, 0, 200));
+        assert_eq!(theme.color(1.0, 0.0), Color::Rgb(100, 100, 100));
+    }
+
+    #[test]
+    fn reads_an_omarchy_theme() {
+        let text = "mode = \"dark\"\n\nbackground = \"#282828\"\ndark_background = \"#1e1e1e\"\n\
+            red = \"#ea6962\"\nblue = \"#7daea3\"\nbright_blue = \"#ffffff\"\nmagenta = \"#d3869b\"\n";
+        let theme = parse_omarchy(text).unwrap();
+        assert_eq!(theme.background, [0x28; 3]);
+        assert_eq!(theme.notes[0], [0x7d, 0xae, 0xa3]);
+        assert_eq!(theme.notes[2], [0xea, 0x69, 0x62]);
+    }
+
+    #[test]
+    fn a_broken_omarchy_theme_is_left_out() {
+        assert_eq!(parse_omarchy(""), None);
+        for wrong in ["7daea3", "\"#7da\"", "\"#7daeaz\"", "\"#ääb\"", "red"] {
+            assert_eq!(parse_color(wrong), None);
+        }
+    }
+}

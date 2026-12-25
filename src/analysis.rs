@@ -55,6 +55,11 @@ impl Analyzer {
         self.hear(std::iter::repeat_n(0.0, samples));
     }
 
+    /// The latest samples, oldest first.
+    pub fn recent(&self) -> &[f32] {
+        &self.recent
+    }
+
     /// The strength of `count` groups of frequencies in decibels, low ones first.
     pub fn strengths(&mut self, count: usize) -> Vec<f32> {
         self.long.measure(&self.recent);

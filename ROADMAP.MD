@@ -62,13 +62,13 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 3: More to look at
 
-- [ ] A `Visual` trait that every style implements
-- [ ] Waveform: the shape of the sound itself
-- [ ] Circle: bars around a ring, drawn with braille dots
-- [ ] Particles: sparks that jump with the music
-- [ ] Waterfall: frequencies over time, scrolling
-- [ ] Switch styles with the arrow keys
-- [ ] Color themes, including one from the current Omarchy theme
+- [x] A `Visual` trait that every style implements
+- [x] Waveform: the shape of the sound itself
+- [x] Circle: bars around a ring, drawn with braille dots
+- [x] Particles: sparks that jump with the music
+- [x] Waterfall: frequencies over time, scrolling
+- [x] Switch styles with the arrow keys
+- [x] Color themes, including one from the current Omarchy theme
 
 **Done when:** you have a favorite style and it isn't the bars.
 
@@ -122,7 +122,7 @@ src/
   analysis.rs  FFT, strength of each bar
   motion.rs    gain, smoothing, peaks, idle wave
   beat.rs      beats and tempo
-  ui.rs        drawing the bars
+  ui.rs        the screen and the help line
   visuals/     one file for each style
   theme.rs     colors
   window.rs    the GPU window
@@ -145,4 +145,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 3: more to look at.
+Milestone 4: feel the beat.

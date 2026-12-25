@@ -17,14 +17,13 @@ pub struct Bar {
 pub struct Motion {
     gain: Gain,
     idle: Idle,
-    /// From left to right on the screen.
     bars: Vec<Bar>,
 }
 
 impl Motion {
     /// Takes the strengths of the left and the right channel in decibels, low notes
     /// first, and moves the bars toward them. Low notes meet in the middle.
-    pub fn update(&mut self, [left, right]: [&[f32]; 2], silent: bool, passed: Duration) -> &[Bar] {
+    pub fn update(&mut self, [left, right]: [&[f32]; 2], silent: bool, passed: Duration) -> &Self {
         let passed = passed.as_secs_f32();
         let strengths = || left.iter().rev().chain(right).copied();
         self.gain
@@ -37,7 +36,18 @@ impl Motion {
         }
         self.idle.update(silent, passed);
         self.idle.lift(&mut self.bars);
+        self
+    }
+
+    /// The bars from left to right on the screen.
+    pub fn bars(&self) -> &[Bar] {
         &self.bars
+    }
+
+    /// The idle wave around zero, for visuals that don't show bars. The place goes from
+    /// 0 to 1. It is zero while music plays.
+    pub fn rest(&self, place: f32) -> f32 {
+        self.idle.strength * (self.idle.wave(place) - Idle::MIDDLE)
     }
 }
 
@@ -124,6 +134,8 @@ impl Idle {
     const PATIENCE: f32 = 1.5;
     const FADE_IN: f32 = 2.5;
     const FADE_OUT: f32 = 0.3;
+    /// The average height of the wave.
+    const MIDDLE: f32 = 0.13;
     /// Seconds after which the whole pattern repeats.
     const REPEATS: f32 = 60.0;
 
@@ -160,7 +172,7 @@ impl Idle {
         let turn = TAU * self.time / Self::REPEATS;
         let slow = (TAU * place * 1.5 - turn * 9.0).sin();
         let fast = (TAU * place * 2.5 + turn * 6.0).sin();
-        0.13 + 0.06 * slow + 0.04 * fast
+        Self::MIDDLE + 0.06 * slow + 0.04 * fast
     }
 }
 
@@ -174,7 +186,7 @@ mod tests {
     fn hold(motion: &mut Motion, left: &[f32], right: &[f32], seconds: f32) -> Vec<Bar> {
         let mut bars = Vec::new();
         for _ in 0..(seconds * 60.0) as usize {
-            bars = motion.update([left, right], false, FRAME).to_vec();
+            bars = motion.update([left, right], false, FRAME).bars().to_vec();
         }
         bars
     }
@@ -184,6 +196,7 @@ mod tests {
         for _ in 0..(seconds * 60.0) as usize {
             bars = motion
                 .update([&[-120.0; 8], &[-120.0; 8]], true, FRAME)
+                .bars()
                 .to_vec();
         }
         bars
@@ -296,7 +309,7 @@ mod tests {
         for count in [5, 0, 1, 30] {
             let strengths = vec![-20.0; count];
             let bars = motion.update([&strengths, &strengths], count == 0, FRAME);
-            assert_eq!(bars.len(), count * 2);
+            assert_eq!(bars.bars().len(), count * 2);
         }
     }
 }
