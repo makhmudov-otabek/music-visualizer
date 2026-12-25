@@ -78,8 +78,12 @@ fn loopback_of(_: &Host, output: Device) -> Option<(Device, cpal::SupportedStrea
 }
 
 impl Output {
-    /// Starts listening. `on_sound` gets the samples of all channels interleaved,
-    /// from -1 to 1. It runs on the audio thread, so it must never wait for
+    pub fn sample_rate(&self) -> u32 {
+        self.config.sample_rate()
+    }
+
+    /// Starts listening. `on_sound` gets samples from -1 to 1, with all channels
+    /// mixed into one. It runs on the audio thread, so it must never wait for
     /// anything. Listening stops when the returned stream is dropped.
     pub fn listen(
         &self,
@@ -113,14 +117,18 @@ impl Output {
         }
         // Converted in pieces on the stack: the audio thread shouldn't allocate.
         let mut piece = [0.0; 512];
+        let channels = usize::from(config.channels).max(1);
         self.loopback.build_input_stream(
             config,
             move |samples: &[T], _| {
-                for part in samples.chunks(piece.len()) {
-                    for (converted, sample) in piece.iter_mut().zip(part) {
-                        *converted = f32::from_sample_(*sample);
+                for part in samples.chunks(piece.len() * channels) {
+                    let frames = part.chunks_exact(channels);
+                    let count = frames.len();
+                    for (mixed, frame) in piece.iter_mut().zip(frames) {
+                        let sum: f32 = frame.iter().map(|s| f32::from_sample_(*s)).sum();
+                        *mixed = sum / channels as f32;
                     }
-                    on_sound(&piece[..part.len()]);
+                    on_sound(&piece[..count]);
                 }
             },
             move |error| {

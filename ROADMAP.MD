@@ -34,13 +34,13 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 1: First bars
 
-- [ ] Pass sound from the audio thread through a ring buffer
-- [ ] Turn it into frequencies with an FFT and a Hann window
-- [ ] Group frequencies into bars on a logarithmic scale, the way we hear them
-- [ ] Draw the bars in a full-screen terminal at 60 frames a second
-- [ ] Bars rise fast and fall slowly
-- [ ] Quit with `q` and leave the terminal in a clean state
-- [ ] Tests: a 440 Hz tone lights up the right bar, silence lights up none
+- [x] Pass sound from the audio thread through a ring buffer
+- [x] Turn it into frequencies with an FFT and a Hann window
+- [x] Group frequencies into bars on a logarithmic scale, the way we hear them
+- [x] Draw the bars in a full-screen terminal at 60 frames a second
+- [x] Bars rise fast and fall slowly
+- [x] Quit with `q` and leave the terminal in a clean state
+- [x] Tests: a 440 Hz tone lights up the right bar, silence lights up none
 
 **Done when:** bass moves the left side, cymbals move the right side, and it feels in time with the music.
 
@@ -50,7 +50,7 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 - [ ] Automatic gain, so quiet and loud songs both fill the screen
 - [ ] Balance bass and treble, so bass doesn't drown out the rest
-- [ ] Smooth bar tops using partial blocks (`▁▂▃▄▅▆▇█`)
+- [x] Smooth bar tops using partial blocks (`▁▂▃▄▅▆▇█`)
 - [ ] Peak markers that hang for a moment, then fall
 - [ ] Stereo: left and right channel mirrored
 - [ ] Fade to a calm idle animation during silence
@@ -119,9 +119,9 @@ src/
   main.rs      startup, options, event loop
   capture.rs   finding a device and capturing sound
   signal.rs    test tones and beats
-  meter.rs     loudness
   analysis.rs  FFT, bars, gain, smoothing
   beat.rs      beats and tempo
+  ui.rs        drawing the bars
   visuals/     one file for each style
   theme.rs     colors
   window.rs    the GPU window
@@ -144,4 +144,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 1: the first bars.
+Milestone 2: make it feel right.

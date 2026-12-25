@@ -1,20 +1,27 @@
+mod analysis;
 mod capture;
-mod meter;
 mod signal;
+mod ui;
 
 use std::{
-    io::{self, Write},
+    io,
     process::ExitCode,
-    sync::{Arc, mpsc},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
-use meter::{Level, Meter};
+use ratatui::{
+    DefaultTerminal,
+    crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use analysis::{Analyzer, Motion};
 use signal::TestTone;
 
 const USAGE: &str = "\
-Shows how loud the sound of your computer is. Press Ctrl+C to stop.
+Shows the sound of your computer as moving bars. Press q to quit.
 
 Usage: music-visualizer [options]
 
@@ -23,8 +30,9 @@ Usage: music-visualizer [options]
   --test-tone     Use a made-up sound (silent) instead of an audio output
   --help          Show this help";
 
-const FRAME: Duration = Duration::from_millis(33);
-const METER_WIDTH: usize = 50;
+const FRAME: Duration = Duration::from_micros(1_000_000 / 60);
+/// An output that sent nothing for this long is silent, not just late.
+const SILENT_AFTER: Duration = Duration::from_millis(100);
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -83,56 +91,117 @@ fn list() -> Result<(), String> {
 fn listen(device: Option<&str>) -> Result<(), String> {
     let outputs = capture::outputs()?;
     let output = capture::choose(&outputs, device)?;
-    let level = Arc::new(Level::default());
+    let (mut writer, reader) = sound_queue(output.sample_rate());
     let (sender, problems) = mpsc::channel();
 
-    let heard = Arc::clone(&level);
     // Listening ends when this is dropped, so it has to stay alive.
-    let _stream = output.listen(move |samples| heard.add(samples), sender)?;
-    println!("Listening to {}", output.name);
-    show(&level, || problems.try_recv().ok())
+    let _stream = output.listen(move |samples| send(&mut writer, samples), sender)?;
+    show(reader, output.sample_rate(), &output.name, || {
+        problems.try_recv().ok()
+    })
 }
 
 /// Makes sound at the speed a real device would.
 fn play_test_tone() -> Result<(), String> {
-    let level = Arc::new(Level::default());
-    let heard = Arc::clone(&level);
+    let (mut writer, reader) = sound_queue(signal::SAMPLE_RATE);
     thread::spawn(move || {
         const BLOCK: usize = 480;
         let mut tone = TestTone::default();
         let mut samples = [0.0; BLOCK];
         let mut next = Instant::now();
-        loop {
+        while !writer.is_abandoned() {
             samples.fill_with(|| tone.next().unwrap_or_default());
-            heard.add(&samples);
+            send(&mut writer, &samples);
             next += Duration::from_secs(1) * BLOCK as u32 / signal::SAMPLE_RATE;
             thread::sleep(next.saturating_duration_since(Instant::now()));
         }
     });
-    println!("Playing a silent test tone");
-    show(&level, || None)
+    show(reader, signal::SAMPLE_RATE, "Test tone", || None)
 }
 
-/// Draws the meter until something goes wrong.
-fn show(level: &Level, problem: impl Fn() -> Option<String>) -> Result<(), String> {
-    let mut meter = Meter::new();
-    let mut last = Instant::now();
+/// Carries samples from the audio thread to the drawing thread without either ever
+/// waiting for the other. It holds one second of sound.
+fn sound_queue(sample_rate: u32) -> (Producer<f32>, Consumer<f32>) {
+    RingBuffer::new(sample_rate as usize)
+}
+
+/// Runs on the audio thread. If the drawing is stuck, new sound is dropped.
+fn send(writer: &mut Producer<f32>, samples: &[f32]) {
+    let _ = writer.push_partial_slice(samples);
+}
+
+fn show(
+    reader: Consumer<f32>,
+    sample_rate: u32,
+    source: &str,
+    problem: impl Fn() -> Option<String>,
+) -> Result<(), String> {
+    // `init` switches to a full-screen view and also restores the terminal on a panic.
+    let mut terminal = ratatui::init();
+    let result = run(&mut terminal, reader, sample_rate, source, problem);
+    // Restore before returning, so an error is printed to a normal terminal.
+    ratatui::restore();
+    result
+}
+
+/// The main loop: take in new sound, analyze it, draw it, 60 times a second.
+fn run(
+    terminal: &mut DefaultTerminal,
+    mut reader: Consumer<f32>,
+    sample_rate: u32,
+    source: &str,
+    problem: impl Fn() -> Option<String>,
+) -> Result<(), String> {
+    let failed = |error: io::Error| error.to_string();
+    let mut analyzer = Analyzer::new(sample_rate);
+    let mut motion = Motion::default();
+    let mut samples = vec![0.0; sample_rate as usize];
+    let mut last_frame = Instant::now();
+    let mut last_sound = last_frame;
     loop {
-        thread::sleep(FRAME);
         let now = Instant::now();
-        meter.update(level.take(), now - last);
-        last = now;
-        let mut screen = io::stdout();
-        let drawn = write!(screen, "\r{}", meter.draw(METER_WIDTH)).and_then(|()| screen.flush());
-        if drawn.is_err() {
-            // Nobody is reading any more, for example after `| head`.
-            return Ok(());
+        let passed = now - last_frame;
+        last_frame = now;
+
+        let (new, _) = reader.pop_partial_slice(&mut samples);
+        if !new.is_empty() {
+            analyzer.hear(new);
+            last_sound = now;
+        } else if now - last_sound > SILENT_AFTER {
+            analyzer.hear_silence(passed);
         }
+
+        let width = terminal.size().map_err(failed)?.width;
+        let bars = analyzer.bars(ui::bar_count(width));
+        let heights = motion.update(&bars, passed);
+        terminal
+            .draw(|frame| ui::draw(frame, heights, source))
+            .map_err(failed)?;
+
         if let Some(problem) = problem() {
-            println!();
             return Err(format!("Stopped listening: {problem}"));
         }
+        if quit_pressed(now + FRAME).map_err(failed)? {
+            return Ok(());
+        }
     }
+}
+
+/// Waits for the next frame while watching the keyboard.
+fn quit_pressed(next_frame: Instant) -> io::Result<bool> {
+    while event::poll(next_frame.saturating_duration_since(Instant::now()))? {
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            // Ctrl+C arrives as an ordinary key in a full-screen program.
+            let ctrl_c =
+                key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+            if ctrl_c || key.code == KeyCode::Char('q') {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
