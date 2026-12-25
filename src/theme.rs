@@ -29,6 +29,17 @@ impl Theme {
         let [r, g, b] = mix(self.background, color, light.clamp(0.0, 1.0));
         Color::Rgb(r, g, b)
     }
+
+    /// The colors of low, middle and high notes and of the background, as light. A
+    /// graphics card adds light up, which doesn't work with ordinary color values.
+    #[cfg(feature = "window")]
+    pub fn as_light(&self) -> [[f32; 4]; 4] {
+        let [low, middle, high] = self.notes;
+        [low, middle, high, self.background].map(|color| {
+            let [r, g, b] = color.map(|part| (f32::from(part) / 255.0).powf(2.2));
+            [r, g, b, 1.0]
+        })
+    }
 }
 
 fn mix(from: Rgb, to: Rgb, part: f32) -> Rgb {

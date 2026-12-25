@@ -13,6 +13,9 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
 use crate::{beat::Beat, motion::Motion, theme::Theme};
 
+#[cfg(feature = "window")]
+pub use wave::Wave;
+
 /// Everything a visual can show in one frame.
 pub struct Scene<'a> {
     pub motion: &'a Motion,

@@ -89,12 +89,12 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 5: A GPU window
 
-- [ ] Open a window with `winit` and `wgpu`
-- [ ] Send the bands and the beat to a shader
-- [ ] Two shader visuals with glow and smooth motion
-- [ ] Full screen, resizing and high-DPI screens
-- [ ] Reload shaders while running
-- [ ] Keep the terminal version working without a GPU
+- [x] Open a window with `winit` and `wgpu`
+- [x] Send the bands and the beat to a shader
+- [x] Two shader visuals with glow and smooth motion
+- [x] Full screen, resizing and high-DPI screens
+- [x] Reload shaders while running
+- [x] Keep the terminal version working without a GPU
 
 **Done when:** `--window` shows something you would put on a second screen at a party.
 
@@ -125,7 +125,8 @@ src/
   ui.rs        the screen and the help line
   visuals/     one file for each style
   theme.rs     colors
-  window.rs    the GPU window
+  player.rs    takes in the sound for the terminal and the window
+  window/      the GPU window and its shaders
 ```
 
 Start with fewer files and split them up as they grow.
@@ -145,4 +146,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 5: a GPU window.
+Milestone 6: share it.

@@ -1,0 +1,288 @@
+//! Takes in the sound and gets it ready to be drawn, in the terminal or in a window.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::{
+    analysis::Analyzer,
+    beat::{Beat, BeatDetector},
+    capture::Frame,
+    motion::Motion,
+    theme::{self, Theme},
+    visuals::Scene,
+};
+
+/// An output that sent nothing for this long is silent, not just late.
+const SILENT_AFTER: Duration = Duration::from_millis(100);
+/// Sound that never gets louder than this counts as silence (-66 decibels).
+const SILENCE: f32 = 0.0005;
+
+/// Says why no more sound will come, if that happened.
+type Problem = Box<dyn Fn() -> Option<String>>;
+
+pub struct Player {
+    pub calm: bool,
+    reader: SoundReader,
+    problem: Problem,
+    channels: [Analyzer; 2],
+    beats: BeatDetector,
+    motion: Motion,
+    themes: Vec<Theme>,
+    theme: usize,
+    /// Room for new sound.
+    frames: Vec<Frame>,
+    last_frame: Instant,
+    /// When sound last arrived, and when it was last loud enough to hear.
+    last_sound: Instant,
+    last_loud: Instant,
+    /// How old the newest sound was when it was taken in.
+    waited: Duration,
+    delay: Duration,
+}
+
+impl Player {
+    pub fn new(reader: SoundReader, calm: bool, problem: Problem) -> Self {
+        let now = Instant::now();
+        Self {
+            calm,
+            channels: [(); 2].map(|()| Analyzer::new(reader.sample_rate)),
+            beats: BeatDetector::new(reader.sample_rate),
+            motion: Motion::default(),
+            themes: theme::all(),
+            theme: 0,
+            frames: vec![[0.0; 2]; reader.sample_rate as usize],
+            last_frame: now,
+            last_sound: now,
+            last_loud: now,
+            waited: Duration::ZERO,
+            delay: Duration::ZERO,
+            reader,
+            problem,
+        }
+    }
+
+    /// Takes in new sound and analyzes it. `bars` is the number for each channel. Fails
+    /// when no more sound will come.
+    pub fn listen(&mut self, bars: usize) -> Result<Scene<'_>, String> {
+        if let Some(problem) = (self.problem)() {
+            return Err(format!("Stopped listening: {problem}"));
+        }
+        let now = Instant::now();
+        let passed = now - self.last_frame;
+        self.last_frame = now;
+
+        // Read before taking the sound: anything that arrives in between is newer.
+        self.waited = self.reader.clock.since_played();
+        let (new, _) = self.reader.queue.pop_partial_slice(&mut self.frames);
+        if !new.is_empty() {
+            for (side, analyzer) in self.channels.iter_mut().enumerate() {
+                analyzer.hear(new.iter().map(|frame| frame[side]));
+            }
+            self.beats
+                .hear(new.iter().map(|[left, right]| (left + right) / 2.0));
+            self.last_sound = now;
+            if new.iter().flatten().any(|sample| sample.abs() > SILENCE) {
+                self.last_loud = now;
+            }
+        } else if now - self.last_sound > SILENT_AFTER {
+            for analyzer in &mut self.channels {
+                analyzer.hear_silence(passed);
+            }
+            self.beats.hear_silence(passed);
+        }
+
+        let mut beat = self.beats.update(passed);
+        if self.calm {
+            // The tempo is still shown, but nothing moves with it.
+            beat = Beat { pulse: 0.0, ..beat };
+        }
+        let [left, right] = self.channels.each_mut().map(|c| c.strengths(bars));
+        let silent = now - self.last_loud > SILENT_AFTER;
+        self.motion.set_calm(self.calm);
+        Ok(Scene {
+            motion: self.motion.update([&left, &right], silent, passed),
+            sound: self.channels.each_ref().map(Analyzer::recent),
+            beat,
+            theme: &self.themes[self.theme],
+            calm: self.calm,
+            passed,
+        })
+    }
+
+    /// Must be called when the last scene is on the screen, to measure the delay.
+    pub fn shown(&mut self) {
+        // Averaged over about a second, so the number can be read.
+        let delay = self.waited + self.last_frame.elapsed();
+        self.delay = self.delay.mul_f32(0.98) + delay.mul_f32(0.02);
+    }
+
+    /// The time from sound to picture.
+    pub fn delay(&self) -> Duration {
+        self.delay
+    }
+
+    /// Goes this many themes further.
+    pub fn change_theme(&mut self, step: isize) {
+        // The desktop may have changed its colors in the meantime.
+        self.themes = theme::all();
+        self.theme = turn(self.theme, step, self.themes.len());
+    }
+}
+
+/// Goes from one of `count` things to another. After the last one comes the first.
+pub fn turn(from: usize, step: isize, count: usize) -> usize {
+    from.wrapping_add_signed(step + count as isize) % count
+}
+
+/// Carries sound from the audio thread to the drawing thread without either ever
+/// waiting for the other. It holds one second of sound.
+pub fn sound_queue(sample_rate: u32) -> (SoundWriter, SoundReader) {
+    let (writer, reader) = RingBuffer::new(sample_rate as usize);
+    let clock = Clock {
+        start: Instant::now(),
+        played: Arc::default(),
+    };
+    let writer = SoundWriter {
+        queue: writer,
+        clock: clock.clone(),
+    };
+    let reader = SoundReader {
+        queue: reader,
+        clock,
+        sample_rate,
+    };
+    (writer, reader)
+}
+
+pub struct SoundWriter {
+    queue: Producer<Frame>,
+    clock: Clock,
+}
+
+pub struct SoundReader {
+    queue: Consumer<Frame>,
+    clock: Clock,
+    sample_rate: u32,
+}
+
+impl SoundWriter {
+    /// Runs on the audio thread. If the drawing is stuck, new sound is dropped.
+    pub fn send(&mut self, frames: &[Frame], age: Duration) {
+        let _ = self.queue.push_partial_slice(frames);
+        self.clock.sound_was_played(age);
+    }
+
+    /// Whether somebody still takes the sound out of the queue.
+    pub fn is_heard(&self) -> bool {
+        !self.queue.is_abandoned()
+    }
+}
+
+/// Remembers when the newest sound was played.
+#[derive(Clone)]
+struct Clock {
+    start: Instant,
+    /// Microseconds after `start`. A plain number can be shared without locks.
+    played: Arc<AtomicU64>,
+}
+
+impl Clock {
+    fn sound_was_played(&self, ago: Duration) {
+        let played = self.start.elapsed().saturating_sub(ago);
+        self.played
+            .store(played.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    fn since_played(&self) -> Duration {
+        let played = Duration::from_micros(self.played.load(Ordering::Relaxed));
+        self.start.elapsed().saturating_sub(played)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn the_clock_knows_how_old_the_newest_sound_is() {
+        let (mut writer, mut reader) = sound_queue(48_000);
+        thread::sleep(Duration::from_millis(30));
+        writer.send(&[[0.5, -0.5]; 3], Duration::from_millis(20));
+        let age = reader.clock.since_played();
+        assert!(age >= Duration::from_millis(20) && age < Duration::from_millis(500));
+        assert_eq!(reader.queue.pop(), Ok([0.5, -0.5]));
+    }
+
+    #[test]
+    fn a_problem_ends_listening() {
+        let (_writer, reader) = sound_queue(48_000);
+        let problem = || Some("it broke".to_string());
+        let mut player = Player::new(reader, false, Box::new(problem));
+        let error = player.listen(4).err().unwrap();
+        assert_eq!(error, "Stopped listening: it broke");
+    }
+
+    /// Hears a sudden tone the way it arrives from a device, and returns after how
+    /// many milliseconds of it the bars have come most of the way up.
+    fn reaction(frequency: f32) -> usize {
+        const MILLISECOND: usize = 48;
+        let mut analyzer = Analyzer::new(48_000);
+        let mut motion = Motion::default();
+        let wave = |i: usize| 0.3 * (std::f32::consts::TAU * frequency * i as f32 / 48_000.0).sin();
+        let mut frame = |samples: Vec<f32>| {
+            let passed = Duration::from_millis((samples.len() / MILLISECOND) as u64);
+            analyzer.hear(samples.into_iter());
+            let bars = analyzer.strengths(20);
+            let bars = motion.update([&bars, &bars], false, passed);
+            let heights = bars.bars().iter().map(|bar| bar.height);
+            heights.fold(0.0, f32::max)
+        };
+        // The gain already knows the song.
+        for start in 0..100 {
+            frame(
+                (0..16 * MILLISECOND)
+                    .map(|i| wave(start * 16 * MILLISECOND + i))
+                    .collect(),
+            );
+        }
+        for _ in 0..100 {
+            frame(vec![0.0; 16 * MILLISECOND]);
+        }
+        (1..200)
+            .find(|time| {
+                frame(
+                    (0..MILLISECOND)
+                        .map(|i| wave(time * MILLISECOND + i))
+                        .collect(),
+                ) > 0.7
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn bars_react_to_a_sudden_sound_in_time() {
+        let times = [60.0, 200.0, 1_000.0, 5_000.0].map(reaction);
+        println!("milliseconds: {times:?}");
+        // Capturing and drawing take about 20 more, and the total should stay below 50.
+        assert!(times[0] <= 25 && times[1] <= 25, "{times:?}");
+        assert!(times[2] <= 20 && times[3] <= 20, "{times:?}");
+    }
+
+    #[test]
+    fn choices_go_around() {
+        assert_eq!(turn(0, 1, 5), 1);
+        assert_eq!(turn(4, 1, 5), 0);
+        assert_eq!(turn(0, -1, 5), 4);
+        // The list may have become shorter.
+        assert_eq!(turn(3, 1, 3), 1);
+    }
+}

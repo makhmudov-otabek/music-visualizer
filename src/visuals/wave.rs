@@ -24,6 +24,33 @@ impl Wave {
     }
 }
 
+impl Wave {
+    /// The height of the line, from -1 to 1, at this many places from left to right.
+    pub fn line(&mut self, scene: &Scene, places: usize) -> &[f32] {
+        let [left, right] = scene.sound;
+        let sound: Vec<f32> = left.iter().zip(right).map(|(l, r)| (l + r) / 2.0).collect();
+        let shown = steady_part(&sound);
+        self.follow(shown, scene.passed.as_secs_f32());
+
+        // A calm line follows the sound slowly instead of trembling with it.
+        let part = if scene.calm {
+            1.0 - (-scene.passed.as_secs_f32() / 0.4).exp()
+        } else {
+            1.0
+        };
+        self.line.resize(places, 0.0);
+        for (i, line) in self.line.iter_mut().enumerate() {
+            let place = i as f32 / places as f32;
+            let sample = shown[(place * shown.len() as f32) as usize] / self.top;
+            // The wave grows on the beat.
+            let size = 0.75 + 0.2 * scene.beat.pulse;
+            let value = sample * size + scene.motion.rest(place) * 3.0;
+            *line += (value - *line) * part;
+        }
+        &self.line
+    }
+}
+
 impl Visual for Wave {
     fn name(&self) -> &'static str {
         "Wave"
@@ -35,31 +62,12 @@ impl Visual for Wave {
     }
 
     fn draw(&mut self, scene: &Scene, area: Rect, buffer: &mut Buffer) {
-        let [left, right] = scene.sound;
-        let sound: Vec<f32> = left.iter().zip(right).map(|(l, r)| (l + r) / 2.0).collect();
-        let shown = steady_part(&sound);
-        self.follow(shown, scene.passed.as_secs_f32());
-
         let (width, height) = Dots::size(area);
         // The middle of a dot. On the edge between two, faint noise would flicker.
         let middle = (height - 1.0) / 2.0;
         let mut dots = Dots::new(area);
-        // A calm line follows the sound slowly instead of trembling with it.
-        let part = if scene.calm {
-            1.0 - (-scene.passed.as_secs_f32() / 0.4).exp()
-        } else {
-            1.0
-        };
-        self.line.resize(width as usize, 0.0);
         let mut last = None;
-        for (x, line) in self.line.iter_mut().enumerate() {
-            let place = x as f32 / width;
-            let sample = shown[(place * shown.len() as f32) as usize] / self.top;
-            // The wave grows on the beat.
-            let size = 0.75 + 0.2 * scene.beat.pulse;
-            let value = sample * size + scene.motion.rest(place) * 3.0;
-            *line += (value - *line) * part;
-            let value = *line;
+        for (x, value) in self.line(scene, width as usize).iter().enumerate() {
             let point = (x as f32, middle - value * middle);
             // Louder parts look like higher notes.
             let color = scene.color(value.abs(), 0.7 + 0.3 * value.abs());
