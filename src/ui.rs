@@ -17,20 +17,14 @@ pub fn areas(screen: Rect) -> [Rect; 2] {
 }
 
 /// `delay` is shown when it is given.
-pub fn draw(
-    frame: &mut Frame,
-    visual: &mut dyn Visual,
-    scene: &Scene,
-    source: &str,
-    delay: Option<Duration>,
-) {
+pub fn draw(frame: &mut Frame, visual: &mut dyn Visual, scene: &Scene, delay: Option<Duration>) {
     let tempo = scene.beat.tempo;
     let [visual_area, help_area] = areas(frame.area());
     visual.draw(scene, visual_area, frame.buffer_mut());
     let help = help(
         visual.name(),
         scene.theme.name,
-        source,
+        scene.source,
         tempo,
         scene.calm,
         delay,

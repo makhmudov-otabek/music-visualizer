@@ -3,7 +3,8 @@
 use std::{sync::mpsc::Sender, time::Duration};
 
 use cpal::{
-    Device, Error, ErrorKind, FromSample, Host, SampleFormat, SizedSample, Stream, StreamConfig,
+    Device, DeviceId, Error, ErrorKind, FromSample, Host, SampleFormat, SizedSample, Stream,
+    StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 
@@ -15,37 +16,109 @@ type OnSound = Box<dyn FnMut(&[Frame], Duration) + Send>;
 
 /// An audio output, together with the device that hears what it plays.
 pub struct Output {
+    pub id: DeviceId,
     pub name: String,
     pub is_default: bool,
     loopback: Device,
     config: cpal::SupportedStreamConfig,
 }
 
-/// The audio outputs of this computer.
-pub fn outputs() -> Result<Vec<Output>, String> {
-    let host = host()?;
-    let default = host.default_output_device().and_then(|d| d.id().ok());
-    let devices = host
-        .output_devices()
-        .map_err(|error| format!("Can't list the audio outputs: {error}"))?;
+/// A connection to the sound system of this computer.
+pub struct Outputs {
+    host: Host,
+}
 
-    let mut outputs = Vec::new();
-    for device in devices {
-        let (Ok(id), Ok(description)) = (device.id(), device.description()) else {
-            continue;
-        };
+/// Which output to listen to.
+pub enum Target {
+    /// The one that the system uses at the moment.
+    Default,
+    Fixed {
+        id: DeviceId,
+        name: String,
+    },
+}
+
+impl Target {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Default => "an audio output",
+            Self::Fixed { name, .. } => name,
+        }
+    }
+}
+
+impl Outputs {
+    pub fn new() -> Result<Self, String> {
+        host().map(|host| Self { host })
+    }
+
+    /// All outputs that can be listened to.
+    pub fn all(&self) -> Result<Vec<Output>, String> {
+        let default = self.id(&Target::Default);
+        let devices = self
+            .host
+            .output_devices()
+            .map_err(|error| format!("Can't list the audio outputs: {error}"))?;
+        Ok(devices
+            .filter_map(|device| self.output(device, default.as_ref()))
+            .collect())
+    }
+
+    fn output(&self, device: Device, default: Option<&DeviceId>) -> Option<Output> {
+        let id = device.id().ok()?;
+        let name = device.description().ok()?.name().to_string();
         // An output that can't be listened to is no use here.
-        let Some((loopback, config)) = loopback_of(&host, device) else {
-            continue;
-        };
-        outputs.push(Output {
-            name: description.name().to_string(),
-            is_default: Some(&id) == default.as_ref(),
+        let (loopback, config) = loopback_of(&self.host, device)?;
+        Some(Output {
+            name,
+            is_default: Some(&id) == default,
+            id,
             loopback,
             config,
-        });
+        })
     }
-    Ok(outputs)
+
+    /// Finds an output by its number in the list, starting at 1, or by a part of its
+    /// name.
+    pub fn target(&self, wanted: Option<&str>) -> Result<Target, String> {
+        let Some(wanted) = wanted else {
+            return Ok(Target::Default);
+        };
+        let mut outputs = self.all()?;
+        let names: Vec<_> = outputs.iter().map(|o| o.name.as_str()).collect();
+        let index = find_name(&names, wanted)
+            .ok_or_else(|| format!("No audio output matches \"{wanted}\". Try --list."))?;
+        let Output { id, name, .. } = outputs.swap_remove(index);
+        Ok(Target::Fixed { id, name })
+    }
+
+    /// The output that a target means right now, if it is there.
+    pub fn id(&self, target: &Target) -> Option<DeviceId> {
+        match target {
+            Target::Default => self.host.default_output_device()?.id().ok(),
+            Target::Fixed { id, .. } => {
+                let mut devices = self.host.output_devices().ok()?;
+                devices.find_map(|device| device.id().ok().filter(|found| found == id))
+            }
+        }
+    }
+
+    pub fn open(&self, target: &Target) -> Result<Output, String> {
+        let mut outputs = self.all()?;
+        let index = match target {
+            // Some systems have outputs but no default one.
+            Target::Default => outputs
+                .iter()
+                .position(|output| output.is_default)
+                .or((!outputs.is_empty()).then_some(0))
+                .ok_or("No audio output found. Try --test-tone to run without one.")?,
+            Target::Fixed { id, name } => outputs
+                .iter()
+                .position(|output| output.id == *id)
+                .ok_or_else(|| format!("{name} is gone."))?,
+        };
+        Ok(outputs.swap_remove(index))
+    }
 }
 
 /// PipeWire and PulseAudio give every output a "monitor" to listen to. Plain ALSA
@@ -170,21 +243,6 @@ fn ends_listening(kind: ErrorKind) -> bool {
     )
 }
 
-/// Finds an output by its number in the list, starting at 1, or by a part of its name.
-pub fn choose<'a>(outputs: &'a [Output], wanted: Option<&str>) -> Result<&'a Output, String> {
-    let names: Vec<_> = outputs.iter().map(|o| o.name.as_str()).collect();
-    let index = match wanted {
-        Some(wanted) => find_name(&names, wanted)
-            .ok_or_else(|| format!("No audio output matches \"{wanted}\". Try --list."))?,
-        None => outputs
-            .iter()
-            .position(|output| output.is_default)
-            .or((!outputs.is_empty()).then_some(0))
-            .ok_or("No audio output found. Try --test-tone to run without one.")?,
-    };
-    Ok(&outputs[index])
-}
-
 fn find_name(names: &[&str], wanted: &str) -> Option<usize> {
     if let Ok(number) = wanted.parse::<usize>() {
         return number.checked_sub(1).filter(|index| *index < names.len());
@@ -207,12 +265,6 @@ mod tests {
         for wrong in ["0", "3", "speaker"] {
             assert_eq!(find_name(&names, wrong), None);
         }
-    }
-
-    #[test]
-    fn no_outputs_gives_a_helpful_message() {
-        let error = choose(&[], None).err().unwrap();
-        assert!(error.contains("--test-tone"));
     }
 
     #[test]

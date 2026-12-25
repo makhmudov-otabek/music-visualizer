@@ -1,6 +1,8 @@
 mod analysis;
 mod beat;
 mod capture;
+mod config;
+mod follow;
 mod motion;
 mod player;
 mod signal;
@@ -14,7 +16,7 @@ use std::{
     io,
     path::PathBuf,
     process::ExitCode,
-    sync::mpsc,
+    sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
 };
@@ -25,7 +27,8 @@ use ratatui::{
 };
 
 use capture::Frame;
-use player::{Player, sound_queue, turn};
+use config::Config;
+use player::{News, Player, sound_queue, turn};
 use signal::{Drums, TestTone};
 
 const USAGE: &str = "\
@@ -46,53 +49,56 @@ Usage: music-visualizer [options]
   --device NAME   Listen to this output: its number in the list or part of its name
   --reduced-motion
                   Start calm
+  --config FILE   Use this settings file
   --window        Use a window of its own, drawn by the graphics card
   --shaders DIR   The same, with the shaders in this folder. A change to them is shown
                   right away
+  --terminal      Use the terminal, even if the settings say otherwise
   --test-tone     Use a made-up sound (silent) instead of an audio output
   --test-beat BPM Use made-up drums (silent) with this tempo
   --help          Show this help";
 
-const FRAME: Duration = Duration::from_micros(1_000_000 / 60);
+/// The names of the visuals in a window. They are known in every version, so that the
+/// same settings file works everywhere.
+const WINDOW_VISUALS: [&str; 2] = ["Halo", "Aurora"];
+
 #[derive(Debug, PartialEq)]
 enum Command {
-    Show {
-        source: Source,
-        view: View,
-        calm: bool,
-    },
+    Show(Options),
     List,
     Help,
 }
 
+/// What the command line says. It counts more than the settings file.
+#[derive(Debug, Default, PartialEq)]
+struct Options {
+    config: Option<PathBuf>,
+    source: Source,
+    window: Option<bool>,
+    /// A folder to use instead of the built-in shaders.
+    shaders: Option<PathBuf>,
+    calm: bool,
+}
+
 /// Where the sound comes from.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 enum Source {
-    Output(Option<String>),
+    #[default]
+    Output,
+    Device(String),
     TestTone,
     TestBeat(f32),
 }
 
-/// Where the music is shown.
-#[derive(Debug, PartialEq)]
-enum View {
-    Terminal,
-    /// `shaders` is a folder to use instead of the built-in ones.
-    Window {
-        shaders: Option<PathBuf>,
-    },
-}
-
 fn main() -> ExitCode {
     let result = match parse_args(std::env::args().skip(1)) {
-        Ok(Command::Show { source, view, calm }) => match source {
-            Source::Output(device) => listen(device.as_deref(), view, calm),
-            Source::TestTone => play(TestTone::default(), "Test tone", view, calm),
-            Source::TestBeat(tempo) => play(Drums::new(tempo), "Test beat", view, calm),
-        },
+        Ok(Command::Show(options)) => start(options),
         Ok(Command::List) => list(),
         Ok(Command::Help) => {
             println!("{USAGE}");
+            if let Some(path) = config::default_path() {
+                println!("\nSettings: {}", path.display());
+            }
             Ok(())
         }
         Err(message) => Err(format!("{message}\n\n{USAGE}")),
@@ -107,70 +113,80 @@ fn main() -> ExitCode {
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
-    let mut source = Source::Output(None);
-    let mut view = View::Terminal;
-    let mut calm = false;
+    let mut options = Options::default();
     while let Some(arg) = args.next() {
+        let mut value = |what| args.next().ok_or(format!("{arg} needs {what}"));
         match arg.as_str() {
             "--help" | "-h" => return Ok(Command::Help),
             "--list" => return Ok(Command::List),
-            "--reduced-motion" => calm = true,
-            "--window" if view == View::Terminal => view = View::Window { shaders: None },
-            "--window" => {}
+            "--config" => options.config = Some(value("a file")?.into()),
+            "--reduced-motion" => options.calm = true,
+            "--window" => options.window = Some(true),
+            "--terminal" => options.window = Some(false),
             "--shaders" => {
-                let folder = args.next().ok_or("--shaders needs a folder")?;
-                view = View::Window {
-                    shaders: Some(folder.into()),
-                };
+                options.shaders = Some(value("a folder")?.into());
+                options.window = Some(true);
             }
-            "--test-tone" => source = Source::TestTone,
+            "--device" => options.source = Source::Device(value("a name or number")?),
+            "--test-tone" => options.source = Source::TestTone,
             "--test-beat" => {
-                let tempo = args.next().and_then(|tempo| tempo.parse().ok());
+                let what = "a tempo from 30 to 300";
+                let tempo = value(what)?.parse().ok();
                 let tempo = tempo.filter(|tempo| (30.0..=300.0).contains(tempo));
-                source = Source::TestBeat(tempo.ok_or("--test-beat needs a tempo from 30 to 300")?);
+                options.source = Source::TestBeat(tempo.ok_or(format!("{arg} needs {what}"))?);
             }
-            "--device" => {
-                let name = args.next().ok_or("--device needs a name or number")?;
-                source = Source::Output(Some(name));
-            }
-            other => return Err(format!("unknown option: {other}")),
+            _ => return Err(format!("unknown option: {arg}")),
         }
     }
-    Ok(Command::Show { source, view, calm })
+    Ok(Command::Show(options))
+}
+
+fn start(options: Options) -> Result<(), String> {
+    let mut config = load_config(options.config)?;
+    config.reduced_motion |= options.calm;
+    let window = options.window.unwrap_or(config.window);
+    let news = match options.source {
+        Source::Output => follow::follow(config.device.clone())?,
+        Source::Device(name) => follow::follow(Some(name))?,
+        Source::TestTone => play(TestTone::default(), "Test tone"),
+        Source::TestBeat(tempo) => play(Drums::new(tempo), "Test beat"),
+    };
+    let player = Player::new(news, &config);
+    if window {
+        return show_window(player, &config, options.shaders);
+    }
+    // `init` switches to a full-screen view and also restores the terminal on a panic.
+    let mut terminal = ratatui::init();
+    let result = run(&mut terminal, player, &config);
+    // Restore before returning, so an error is printed to a normal terminal.
+    ratatui::restore();
+    result
+}
+
+fn load_config(path: Option<PathBuf>) -> Result<Config, String> {
+    let Some(path) = path.or_else(config::default_path) else {
+        return Ok(Config::default());
+    };
+    let visuals = visuals::all(None);
+    let styles = visuals.iter().map(|visual| visual.name());
+    let styles: Vec<&str> = styles.chain(WINDOW_VISUALS).collect();
+    config::load_or_create(&path, &styles, &theme::NAMES)
 }
 
 fn list() -> Result<(), String> {
-    let outputs = capture::outputs()?;
+    let outputs = follow::list()?;
     if outputs.is_empty() {
         println!("No audio outputs found.");
     }
-    for (number, output) in (1..).zip(&outputs) {
-        let note = if output.is_default { " (default)" } else { "" };
-        println!("{number}  {}{note}", output.name);
+    for (number, (name, is_default)) in (1..).zip(outputs) {
+        let note = if is_default { " (default)" } else { "" };
+        println!("{number}  {name}{note}");
     }
     Ok(())
 }
 
-fn listen(device: Option<&str>, view: View, calm: bool) -> Result<(), String> {
-    let outputs = capture::outputs()?;
-    let output = capture::choose(&outputs, device)?;
-    let (mut writer, reader) = sound_queue(output.sample_rate());
-    let (sender, problems) = mpsc::channel();
-
-    // Listening ends when this is dropped, so it has to stay alive.
-    let _stream = output.listen(move |frames, age| writer.send(frames, age), sender)?;
-    let problem = move || problems.try_recv().ok();
-    let player = Player::new(reader, calm, Box::new(problem));
-    show(player, &output.name, view)
-}
-
 /// Makes sound at the speed a real device would.
-fn play(
-    mut sound: impl Iterator<Item = Frame> + Send + 'static,
-    name: &str,
-    view: View,
-    calm: bool,
-) -> Result<(), String> {
+fn play(mut sound: impl Iterator<Item = Frame> + Send + 'static, name: &str) -> Receiver<News> {
     let (mut writer, reader) = sound_queue(signal::SAMPLE_RATE);
     thread::spawn(move || {
         const BLOCK: usize = 480;
@@ -183,43 +199,46 @@ fn play(
             thread::sleep(next.saturating_duration_since(Instant::now()));
         }
     });
-    show(Player::new(reader, calm, Box::new(|| None)), name, view)
+    let (sender, news) = mpsc::channel();
+    let name = name.to_string();
+    let _ = sender.send(News::Listening { reader, name });
+    news
 }
 
-fn show(player: Player, source: &str, view: View) -> Result<(), String> {
-    match view {
-        View::Terminal => {
-            // `init` switches to a full-screen view and also restores the terminal on a
-            // panic.
-            let mut terminal = ratatui::init();
-            let result = run(&mut terminal, player, source);
-            // Restore before returning, so an error is printed to a normal terminal.
-            ratatui::restore();
-            result
-        }
-        #[cfg(feature = "window")]
-        View::Window { shaders } => window::show(player, shaders),
-        #[cfg(not(feature = "window"))]
-        View::Window { .. } => Err("This version was built without a window. \
-            Build it with: cargo build --release --features window"
-            .into()),
-    }
+#[cfg(feature = "window")]
+fn show_window(player: Player, config: &Config, shaders: Option<PathBuf>) -> Result<(), String> {
+    let style = config.style.as_ref();
+    let visual = style.and_then(|name| config::find(&WINDOW_VISUALS, name));
+    window::show(player, visual.unwrap_or(0), shaders)
 }
 
-/// The main loop in the terminal, 60 times a second.
-fn run(terminal: &mut DefaultTerminal, mut player: Player, source: &str) -> Result<(), String> {
+#[cfg(not(feature = "window"))]
+fn show_window(_: Player, _: &Config, _: Option<PathBuf>) -> Result<(), String> {
+    Err("This version was built without a window. \
+        Build it with: cargo build --release --features window"
+        .into())
+}
+
+/// The main loop in the terminal, once for each picture.
+fn run(terminal: &mut DefaultTerminal, mut player: Player, config: &Config) -> Result<(), String> {
     let failed = |error: io::Error| error.to_string();
-    let mut visuals = visuals::all();
-    let mut visual = 0;
+    let every = Duration::from_secs(1) / config.frame_rate;
+    let mut visuals = visuals::all(config.bars);
+    let names: Vec<&str> = visuals.iter().map(|visual| visual.name()).collect();
+    let style = config.style.as_ref();
+    // The style may be one for the window.
+    let mut visual = style
+        .and_then(|name| config::find(&names, name))
+        .unwrap_or(0);
     let mut show_delay = false;
     loop {
-        let next_frame = Instant::now() + FRAME;
+        let next_frame = Instant::now() + every;
         let visual_now = visuals[visual].as_mut();
         let [area, _] = ui::areas(terminal.size().map_err(failed)?.into());
         let shown_delay = show_delay.then_some(player.delay());
-        let scene = player.listen(visual_now.bars_per_side(area))?;
+        let scene = player.listen(visual_now.bars_per_side(area));
         terminal
-            .draw(|frame| ui::draw(frame, visual_now, &scene, source, shown_delay))
+            .draw(|frame| ui::draw(frame, visual_now, &scene, shown_delay))
             .map_err(failed)?;
         player.shown();
 
@@ -278,35 +297,46 @@ mod tests {
 
     #[test]
     fn reads_options() {
-        let show = |source, calm| {
-            let view = View::Terminal;
-            Ok(Command::Show { source, view, calm })
-        };
-        assert_eq!(parse(&[]), show(Source::Output(None), false));
-        let device = Source::Output(Some("usb".to_string()));
-        assert_eq!(parse(&["--device", "usb"]), show(device, false));
-        let beat = Source::TestBeat(127.5);
-        assert_eq!(
-            parse(&["--reduced-motion", "--test-beat", "127.5"]),
-            show(beat, true)
-        );
+        let show = |options| Ok(Command::Show(options));
+        assert_eq!(parse(&[]), show(Options::default()));
         assert_eq!(parse(&["--list"]), Ok(Command::List));
-        assert_eq!(parse(&["--test-tone"]), show(Source::TestTone, false));
-        assert!(parse(&["--device"]).is_err());
+        assert_eq!(
+            parse(&["--window", "--device", "usb", "--config", "a.toml"]),
+            show(Options {
+                config: Some("a.toml".into()),
+                source: Source::Device("usb".into()),
+                window: Some(true),
+                ..Options::default()
+            })
+        );
+        assert_eq!(
+            parse(&["--reduced-motion", "--test-beat", "127.5", "--terminal"]),
+            show(Options {
+                source: Source::TestBeat(127.5),
+                window: Some(false),
+                calm: true,
+                ..Options::default()
+            })
+        );
+        assert_eq!(
+            parse(&["--shaders", "mine"]),
+            show(Options {
+                window: Some(true),
+                shaders: Some("mine".into()),
+                ..Options::default()
+            })
+        );
         for wrong in ["fast", "NaN", "0", "1000"] {
             assert!(parse(&["--test-beat", wrong]).is_err());
         }
-        for (args, folder) in [
-            (&["--window"][..], None),
-            (&["--shaders", "mine", "--window"], Some("mine")),
-        ] {
-            let Ok(Command::Show { view, .. }) = parse(args) else {
-                panic!("{args:?}");
-            };
-            let shaders = folder.map(PathBuf::from);
-            assert_eq!(view, View::Window { shaders });
+        for wrong in ["--device", "--shaders", "--config", "--test-beat", "--loud"] {
+            assert!(parse(&[wrong]).is_err());
         }
-        assert!(parse(&["--shaders"]).is_err());
-        assert!(parse(&["--loud"]).is_err());
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn the_names_of_the_window_visuals_are_right() {
+        assert_eq!(WINDOW_VISUALS, window::VISUALS);
     }
 }

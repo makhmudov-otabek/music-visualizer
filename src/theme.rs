@@ -49,6 +49,9 @@ fn mix(from: Rgb, to: Rgb, part: f32) -> Rgb {
     })
 }
 
+/// The names of all themes. `all` may leave out the first one.
+pub const NAMES: [&str; 4] = ["Omarchy", "Neon", "Fire", "Ocean"];
+
 /// The themes to choose from. On Omarchy, the colors of the desktop come first.
 pub fn all() -> Vec<Theme> {
     let built_in = |name, notes| Theme {
@@ -114,6 +117,12 @@ mod tests {
         assert_eq!(theme.color(0.5, 1.0), Color::Rgb(0, 200, 0));
         assert_eq!(theme.color(7.0, 7.0), Color::Rgb(0, 0, 200));
         assert_eq!(theme.color(1.0, 0.0), Color::Rgb(100, 100, 100));
+    }
+
+    #[test]
+    fn the_names_are_right() {
+        let names: Vec<&str> = all().iter().map(|theme| theme.name).collect();
+        assert!(NAMES.ends_with(&names) && names.len() >= 3);
     }
 
     #[test]

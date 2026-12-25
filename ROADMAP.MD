@@ -102,9 +102,9 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 6: Share it
 
-- [ ] Settings file: style, theme, number of bars, sensitivity
-- [ ] Choose the audio device and handle headphones being plugged in or out
-- [ ] README with a recording, and the MIT license
+- [x] Settings file: style, theme, number of bars, sensitivity
+- [x] Choose the audio device and handle headphones being plugged in or out
+- [x] README with a recording, and the MIT license
 - [ ] Automatic tests and lint checks on Linux, Windows and macOS
 - [ ] Release files for all three systems
 
@@ -125,6 +125,8 @@ src/
   ui.rs        the screen and the help line
   visuals/     one file for each style
   theme.rs     colors
+  config.rs    the settings file
+  follow.rs    keeps listening when outputs come and go
   player.rs    takes in the sound for the terminal and the window
   window/      the GPU window and its shaders
 ```

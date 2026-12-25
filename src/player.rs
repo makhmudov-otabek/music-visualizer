@@ -4,6 +4,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
+        mpsc::Receiver,
     },
     time::{Duration, Instant},
 };
@@ -14,6 +15,7 @@ use crate::{
     analysis::Analyzer,
     beat::{Beat, BeatDetector},
     capture::Frame,
+    config::{Config, find},
     motion::Motion,
     theme::{self, Theme},
     visuals::Scene,
@@ -24,13 +26,23 @@ const SILENT_AFTER: Duration = Duration::from_millis(100);
 /// Sound that never gets louder than this counts as silence (-66 decibels).
 const SILENCE: f32 = 0.0005;
 
-/// Says why no more sound will come, if that happened.
-type Problem = Box<dyn Fn() -> Option<String>>;
+/// Tells the player where its sound comes from.
+pub enum News {
+    Listening {
+        reader: SoundReader,
+        name: String,
+    },
+    /// The output with this name is gone, but may come back.
+    Waiting(String),
+}
 
 pub struct Player {
     pub calm: bool,
-    reader: SoundReader,
-    problem: Problem,
+    news: Receiver<News>,
+    /// Nothing is there to read while waiting for an output.
+    reader: Option<SoundReader>,
+    source: String,
+    sample_rate: u32,
     channels: [Analyzer; 2],
     beats: BeatDetector,
     motion: Motion,
@@ -48,39 +60,68 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(reader: SoundReader, calm: bool, problem: Problem) -> Self {
+    pub fn new(news: Receiver<News>, config: &Config) -> Self {
+        const USUAL_RATE: u32 = 48_000;
         let now = Instant::now();
+        let themes = theme::all();
+        let names: Vec<&str> = themes.iter().map(|theme| theme.name).collect();
+        let theme = config.colors.as_ref().and_then(|name| find(&names, name));
         Self {
-            calm,
-            channels: [(); 2].map(|()| Analyzer::new(reader.sample_rate)),
-            beats: BeatDetector::new(reader.sample_rate),
-            motion: Motion::default(),
-            themes: theme::all(),
-            theme: 0,
-            frames: vec![[0.0; 2]; reader.sample_rate as usize],
+            calm: config.reduced_motion,
+            channels: [(); 2].map(|()| Analyzer::new(USUAL_RATE)),
+            beats: BeatDetector::new(USUAL_RATE),
+            motion: Motion::new(config.sensitivity),
+            // The wanted one may be from a desktop that isn't there.
+            theme: theme.unwrap_or(0),
+            themes,
+            frames: vec![[0.0; 2]; USUAL_RATE as usize],
             last_frame: now,
             last_sound: now,
             last_loud: now,
             waited: Duration::ZERO,
             delay: Duration::ZERO,
-            reader,
-            problem,
+            news,
+            reader: None,
+            source: String::new(),
+            sample_rate: USUAL_RATE,
         }
     }
 
-    /// Takes in new sound and analyzes it. `bars` is the number for each channel. Fails
-    /// when no more sound will come.
-    pub fn listen(&mut self, bars: usize) -> Result<Scene<'_>, String> {
-        if let Some(problem) = (self.problem)() {
-            return Err(format!("Stopped listening: {problem}"));
+    /// Changes to another output if there is one.
+    fn read_news(&mut self) {
+        for news in self.news.try_iter() {
+            match news {
+                News::Listening { reader, name } => {
+                    if reader.sample_rate != self.sample_rate {
+                        self.sample_rate = reader.sample_rate;
+                        self.channels = [(); 2].map(|()| Analyzer::new(self.sample_rate));
+                        self.beats = BeatDetector::new(self.sample_rate);
+                        self.frames = vec![[0.0; 2]; self.sample_rate as usize];
+                    }
+                    self.reader = Some(reader);
+                    self.source = name;
+                }
+                News::Waiting(name) => {
+                    self.reader = None;
+                    self.source = format!("Waiting for {name}");
+                }
+            }
         }
+    }
+
+    /// Takes in new sound and analyzes it. `bars` is the number for each channel.
+    pub fn listen(&mut self, bars: usize) -> Scene<'_> {
+        self.read_news();
         let now = Instant::now();
         let passed = now - self.last_frame;
         self.last_frame = now;
 
-        // Read before taking the sound: anything that arrives in between is newer.
-        self.waited = self.reader.clock.since_played();
-        let (new, _) = self.reader.queue.pop_partial_slice(&mut self.frames);
+        let mut new: &[Frame] = &[];
+        if let Some(reader) = &mut self.reader {
+            // Read before taking the sound: anything that arrives in between is newer.
+            self.waited = reader.clock.since_played();
+            (new, _) = reader.queue.pop_partial_slice(&mut self.frames);
+        }
         if !new.is_empty() {
             for (side, analyzer) in self.channels.iter_mut().enumerate() {
                 analyzer.hear(new.iter().map(|frame| frame[side]));
@@ -106,14 +147,15 @@ impl Player {
         let [left, right] = self.channels.each_mut().map(|c| c.strengths(bars));
         let silent = now - self.last_loud > SILENT_AFTER;
         self.motion.set_calm(self.calm);
-        Ok(Scene {
+        Scene {
+            source: &self.source,
             motion: self.motion.update([&left, &right], silent, passed),
             sound: self.channels.each_ref().map(Analyzer::recent),
             beat,
             theme: &self.themes[self.theme],
             calm: self.calm,
             passed,
-        })
+        }
     }
 
     /// Must be called when the last scene is on the screen, to measure the delay.
@@ -208,7 +250,7 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
+    use std::{sync::mpsc, thread};
 
     use super::*;
 
@@ -223,12 +265,27 @@ mod tests {
     }
 
     #[test]
-    fn a_problem_ends_listening() {
-        let (_writer, reader) = sound_queue(48_000);
-        let problem = || Some("it broke".to_string());
-        let mut player = Player::new(reader, false, Box::new(problem));
-        let error = player.listen(4).err().unwrap();
-        assert_eq!(error, "Stopped listening: it broke");
+    fn changes_to_another_output_while_running() {
+        let (news, receiver) = mpsc::channel();
+        let mut player = Player::new(receiver, &Config::default());
+        assert_eq!(player.listen(4).source, "");
+        for (rate, name) in [(48_000, "Speakers"), (44_100, "Headset")] {
+            let (mut writer, reader) = sound_queue(rate);
+            let name = name.to_string();
+            let listening = News::Listening {
+                reader,
+                name: name.clone(),
+            };
+            news.send(listening).unwrap();
+            writer.send(&[[0.5, 0.5]; 4_800], Duration::ZERO);
+            let scene = player.listen(4);
+            assert_eq!(scene.source, name);
+            assert_eq!(scene.sound[0].last(), Some(&0.5));
+            assert_eq!(player.sample_rate, rate);
+        }
+        news.send(News::Waiting("Headset".into())).unwrap();
+        assert_eq!(player.listen(4).source, "Waiting for Headset");
+        assert!(player.reader.is_none());
     }
 
     /// Hears a sudden tone the way it arrives from a device, and returns after how

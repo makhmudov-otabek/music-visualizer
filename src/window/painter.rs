@@ -483,6 +483,7 @@ mod tests {
             let strengths = self.analyzer.strengths(BARS);
             let passed = Duration::from_micros(16_667);
             Scene {
+                source: "Test",
                 motion: self.motion.update([&strengths, &strengths], silent, passed),
                 sound: [self.analyzer.recent(); 2],
                 beat: self.beat,

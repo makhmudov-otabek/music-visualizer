@@ -18,13 +18,15 @@ use winit::{
 };
 
 use crate::player::{Player, turn};
-use painter::{BARS, Painter, Shaders, VISUALS};
+pub use painter::VISUALS;
+use painter::{BARS, Painter, Shaders};
 
 /// How often the title is changed and the shaders are checked.
 const NOW_AND_THEN: Duration = Duration::from_millis(500);
 
-/// Returns when the window is closed. `shaders` is a folder to read them from.
-pub fn show(player: Player, shaders: Option<PathBuf>) -> Result<(), String> {
+/// Returns when the window is closed. Starts with this visual. `shaders` is a folder to
+/// read them from.
+pub fn show(player: Player, visual: usize, shaders: Option<PathBuf>) -> Result<(), String> {
     let texts = match &shaders {
         Some(folder) => Shaders::read(folder)?,
         None => Shaders::built_in(),
@@ -39,7 +41,7 @@ pub fn show(player: Player, shaders: Option<PathBuf>) -> Result<(), String> {
         folder: shaders,
         shaders: texts,
         screen: None,
-        visual: 0,
+        visual,
         show_delay: false,
         checked: Instant::now(),
         problem: None,
@@ -121,8 +123,11 @@ impl App {
                 }
             }
             let delay = self.show_delay.then(|| self.player.delay());
-            let scene = self.player.listen(BARS)?;
-            let mut title = format!("{} · {}", VISUALS[self.visual], scene.theme.name);
+            let scene = self.player.listen(BARS);
+            let mut title = format!(
+                "{} · {} · {}",
+                scene.source, VISUALS[self.visual], scene.theme.name
+            );
             if let Some(tempo) = scene.beat.tempo {
                 title += &format!(" · {tempo:.0} BPM");
             }
@@ -138,7 +143,7 @@ impl App {
                 format: Some(screen.format),
                 ..Default::default()
             });
-            let scene = self.player.listen(BARS)?;
+            let scene = self.player.listen(BARS);
             screen.painter.paint(&scene, self.visual, &view);
             screen.window.pre_present_notify();
             screen.painter.queue().present(frame);

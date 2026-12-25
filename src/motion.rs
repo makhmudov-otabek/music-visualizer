@@ -23,6 +23,13 @@ pub struct Motion {
 }
 
 impl Motion {
+    /// `sensitivity` is 1 usually. With more, fainter sounds show too.
+    pub fn new(sensitivity: f32) -> Self {
+        let mut motion = Self::default();
+        motion.gain.range = Gain::RANGE * sensitivity;
+        motion
+    }
+
     pub fn set_calm(&mut self, calm: bool) {
         self.calm = calm;
     }
@@ -97,16 +104,21 @@ impl Bar {
 struct Gain {
     /// The strength, in decibels, that reaches the top of the screen.
     top: f32,
+    /// The distance from the bottom to the top of the screen, in decibels.
+    range: f32,
 }
 
 impl Default for Gain {
     fn default() -> Self {
-        Self { top: Self::LOWEST }
+        Self {
+            top: Self::LOWEST,
+            range: Self::RANGE,
+        }
     }
 }
 
 impl Gain {
-    /// The distance from the bottom to the top of the screen, in decibels.
+    /// The usual range.
     const RANGE: f32 = 40.0;
     /// Never amplify more than this, or faint noise would fill the screen.
     const LOWEST: f32 = -55.0;
@@ -130,7 +142,7 @@ impl Gain {
     }
 
     fn height(&self, strength: f32) -> f32 {
-        ((strength - self.top) / Self::RANGE + 1.0).clamp(0.0, 1.0)
+        ((strength - self.top) / self.range + 1.0).clamp(0.0, 1.0)
     }
 }
 
@@ -229,6 +241,17 @@ mod tests {
             assert!((quiet.height - loud.height).abs() < 0.05);
         }
         assert!(quiet[2].height > 0.95 && quiet[0].height < 0.6);
+    }
+
+    #[test]
+    fn sensitivity_changes_only_faint_sounds() {
+        let heights = [0.5, 1.0, 2.0].map(|sensitivity| {
+            let mut motion = Motion::new(sensitivity);
+            let bars = hold(&mut motion, &[-10.0, -25.0], &[-10.0, -25.0], 2.0);
+            [bars[1].height, bars[0].height]
+        });
+        assert!(heights.iter().all(|[strong, _]| *strong > 0.95));
+        assert!(heights.is_sorted_by(|[_, a], [_, b]| a + 0.1 < *b));
     }
 
     #[test]

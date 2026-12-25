@@ -18,6 +18,8 @@ pub use wave::Wave;
 
 /// Everything a visual can show in one frame.
 pub struct Scene<'a> {
+    /// The name of the audio output.
+    pub source: &'a str,
     pub motion: &'a Motion,
     /// The latest samples of the left and the right channel, oldest first.
     pub sound: [&'a [f32]; 2],
@@ -48,9 +50,10 @@ pub trait Visual {
     fn draw(&mut self, scene: &Scene, area: Rect, buffer: &mut Buffer);
 }
 
-pub fn all() -> Vec<Box<dyn Visual>> {
+/// `bars` is the number of bars in the first one, if it should always be the same.
+pub fn all(bars: Option<usize>) -> Vec<Box<dyn Visual>> {
     vec![
-        Box::new(bars::Bars),
+        Box::new(bars::Bars::new(bars)),
         Box::new(wave::Wave::default()),
         Box::new(circle::Circle::default()),
         Box::new(particles::Particles::default()),
@@ -100,6 +103,7 @@ mod testing {
             let mut buffer = Buffer::empty(self.area);
             self.motion.set_calm(self.calm);
             let scene = Scene {
+                source: "Test",
                 motion: self.motion.update([&strengths, &strengths], silent, FRAME),
                 sound: [&self.sound; 2],
                 beat: self.beat,
@@ -128,7 +132,7 @@ mod tests {
 
     #[test]
     fn every_visual_is_safe_at_any_size() {
-        for mut visual in all() {
+        for mut visual in all(None) {
             for (width, height) in (0..30).flat_map(|w| (0..8).map(move |h| (w, h))) {
                 // The same visual keeps running while the window changes.
                 let mut stage = Stage::new(width, height);
@@ -142,7 +146,7 @@ mod tests {
 
     #[test]
     fn every_visual_shows_music_and_rests_in_silence() {
-        for mut visual in all() {
+        for mut visual in all(None) {
             let name = visual.name();
             let mut stage = Stage::new(60, 20);
             stage.sound = (0..4096).map(|i| (i as f32 * 0.05).sin()).collect();
@@ -169,7 +173,7 @@ mod tests {
 
     #[test]
     fn every_visual_shows_the_beat() {
-        for mut visual in all() {
+        for mut visual in all(None) {
             let picture = |visual: &mut dyn Visual, pulse| {
                 let mut stage = Stage::new(60, 20);
                 stage.sound = (0..4096).map(|i| (i as f32 * 0.05).sin()).collect();
@@ -207,7 +211,7 @@ mod tests {
     /// A tenth is what the web accessibility guidelines count as a flash.
     #[test]
     fn a_beat_is_not_a_flash() {
-        for mut visual in all() {
+        for mut visual in all(None) {
             let mut stage = Stage::new(60, 20);
             stage.sound = (0..4096).map(|i| (i as f32 * 0.05).sin()).collect();
             let mut before = 0.0;
