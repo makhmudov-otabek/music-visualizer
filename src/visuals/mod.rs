@@ -9,18 +9,30 @@ mod wave;
 
 use std::time::Duration;
 
-use ratatui::{buffer::Buffer, layout::Rect};
+use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
-use crate::{motion::Motion, theme::Theme};
+use crate::{beat::Beat, motion::Motion, theme::Theme};
 
 /// Everything a visual can show in one frame.
 pub struct Scene<'a> {
     pub motion: &'a Motion,
     /// The latest samples of the left and the right channel, oldest first.
     pub sound: [&'a [f32]; 2],
+    pub beat: Beat,
     pub theme: &'a Theme,
+    /// Move less and more slowly.
+    pub calm: bool,
     /// The time since the last frame.
     pub passed: Duration,
+}
+
+impl Scene<'_> {
+    /// The color of a note. On a beat, everything shifts a little toward the color of
+    /// high notes and gets a little brighter. It is kept small, so that nothing flashes.
+    fn color(&self, note: f32, light: f32) -> Color {
+        let pulse = self.beat.pulse;
+        self.theme.color(note + 0.3 * pulse, light + 0.2 * pulse)
+    }
 }
 
 /// One way to show the music. A visual may remember things from frame to frame.
@@ -37,7 +49,7 @@ pub fn all() -> Vec<Box<dyn Visual>> {
     vec![
         Box::new(bars::Bars),
         Box::new(wave::Wave::default()),
-        Box::new(circle::Circle),
+        Box::new(circle::Circle::default()),
         Box::new(particles::Particles::default()),
         Box::new(waterfall::Waterfall::default()),
     ]
@@ -60,6 +72,8 @@ mod testing {
         pub motion: Motion,
         pub sound: Vec<f32>,
         pub area: Rect,
+        pub beat: Beat,
+        pub calm: bool,
     }
 
     impl Stage {
@@ -68,6 +82,8 @@ mod testing {
                 motion: Motion::default(),
                 sound: vec![0.0; 4096],
                 area: Rect::new(0, 0, width, height),
+                beat: Beat::default(),
+                calm: false,
             }
         }
 
@@ -79,10 +95,13 @@ mod testing {
                 .collect();
             let silent = strengths.iter().all(|strength| *strength < -100.0);
             let mut buffer = Buffer::empty(self.area);
+            self.motion.set_calm(self.calm);
             let scene = Scene {
                 motion: self.motion.update([&strengths, &strengths], silent, FRAME),
                 sound: [&self.sound; 2],
+                beat: self.beat,
                 theme: &crate::theme::all()[0],
+                calm: self.calm,
                 passed: FRAME,
             };
             visual.draw(&scene, self.area, &mut buffer);
@@ -142,6 +161,63 @@ mod tests {
                 moved |= stage.frame(visual.as_mut(), |_| -120.0) != before;
             }
             assert!(moved, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_visual_shows_the_beat() {
+        for mut visual in all() {
+            let picture = |visual: &mut dyn Visual, pulse| {
+                let mut stage = Stage::new(60, 20);
+                stage.sound = (0..4096).map(|i| (i as f32 * 0.05).sin()).collect();
+                (0..60).for_each(|_| _ = stage.frame(visual, |_| -10.0));
+                stage.beat.pulse = pulse;
+                stage.beat.count = pulse as u32;
+                stage.frame(visual, |_| -10.0)
+            };
+            let (off, on) = (picture(visual.as_mut(), 0.0), picture(visual.as_mut(), 1.0));
+            assert_ne!(off, on, "{}", visual.name());
+        }
+    }
+
+    /// The average brightness of a picture, from 0 to 1.
+    fn brightness(buffer: &Buffer) -> f32 {
+        let light = |color| match color {
+            Color::Rgb(r, g, b) => (f32::from(r) + f32::from(g) + f32::from(b)) / 765.0,
+            _ => 0.0,
+        };
+        let cells = buffer.content().iter().map(|cell| {
+            // How much of the cell the character covers.
+            let ink = match cell.symbol().chars().next() {
+                Some('█') => 1.0,
+                Some('▀' | '▄') => 0.5,
+                Some(dots @ '\u{2800}'..='\u{28ff}') => {
+                    (dots as u32 & 255).count_ones() as f32 / 16.0
+                }
+                _ => 0.0,
+            };
+            ink * light(cell.fg) + (1.0 - ink) * light(cell.bg)
+        });
+        cells.sum::<f32>() / buffer.content().len() as f32
+    }
+
+    /// A tenth is what the web accessibility guidelines count as a flash.
+    #[test]
+    fn a_beat_is_not_a_flash() {
+        for mut visual in all() {
+            let mut stage = Stage::new(60, 20);
+            stage.sound = (0..4096).map(|i| (i as f32 * 0.05).sin()).collect();
+            let mut before = 0.0;
+            for _ in 0..200 {
+                before = brightness(&stage.frame(visual.as_mut(), |_| -10.0));
+            }
+            stage.beat = Beat {
+                pulse: 1.0,
+                count: 1,
+                tempo: None,
+            };
+            let change = brightness(&stage.frame(visual.as_mut(), |_| -10.0)) - before;
+            assert!(change.abs() < 0.1, "{}: {change}", visual.name());
         }
     }
 

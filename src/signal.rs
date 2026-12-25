@@ -26,6 +26,52 @@ impl Iterator for TestTone {
     }
 }
 
+/// A drum on every beat and a cymbal between them.
+pub struct Drums {
+    /// Samples from beat to beat.
+    beat: f32,
+    sample: u64,
+    noise: u32,
+}
+
+impl Drums {
+    pub fn new(tempo: f32) -> Self {
+        Self {
+            beat: 60.0 * SAMPLE_RATE as f32 / tempo,
+            sample: 0,
+            noise: 1,
+        }
+    }
+}
+
+impl Iterator for Drums {
+    type Item = Frame;
+
+    fn next(&mut self) -> Option<Frame> {
+        let beats = self.sample as f64 / f64::from(self.beat);
+        self.sample += 1;
+        let seconds_since = |beats: f64| beats.fract() as f32 * self.beat / SAMPLE_RATE as f32;
+
+        // The pitch of a drum falls quickly while it fades.
+        let drum = seconds_since(beats);
+        let turns = 50.0 * drum + 2.0 * (1.0 - (-drum / 0.03).exp());
+        let drum = 0.8 * (-drum / 0.12).exp() * (TAU * turns).sin();
+
+        self.noise = self
+            .noise
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        let noise = (self.noise >> 8) as f32 / (1 << 24) as f32 - 0.5;
+        // Silent until the first half beat.
+        let cymbal = if beats < 0.5 {
+            0.0
+        } else {
+            0.2 * (-seconds_since(beats + 0.5) / 0.03).exp() * noise
+        };
+        Some([drum + cymbal; 2])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -31,15 +31,18 @@ impl Visual for Waterfall {
         let bars = scene.motion.bars();
         self.waited += scene.passed.as_secs_f32();
         let same_size = self.lines.front().is_some_and(|l| l.len() == bars.len());
-        if self.waited >= LINE || !same_size {
+        let line = if scene.calm { 2.0 * LINE } else { LINE };
+        if self.waited >= line || !same_size {
             // Forgets what it is behind, for example after the window was hidden.
-            self.waited %= LINE;
+            self.waited %= line;
             self.lines.push_front(vec![0.0; bars.len()]);
             self.lines.truncate(usize::from(area.height) * 2);
         }
         // The newest line keeps the strongest value until it is finished.
         for (value, bar) in self.lines.iter_mut().flatten().zip(bars) {
-            *value = value.max(bar.height);
+            // A beat leaves a brighter line.
+            let beat = 0.2 * scene.beat.pulse;
+            *value = value.max((bar.height * 0.9 + beat * bar.height.sqrt()).min(1.0));
         }
 
         for (i, position) in area.positions().enumerate() {

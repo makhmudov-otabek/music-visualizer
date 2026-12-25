@@ -7,6 +7,8 @@ pub struct Particles {
     sparks: Vec<Spark>,
     /// The bars in the last frame.
     heights: Vec<f32>,
+    /// The last beat it knows.
+    beat: u32,
     random: Random,
 }
 
@@ -22,12 +24,15 @@ struct Spark {
 const GRAVITY: f32 = 1.6;
 /// More than this can't be told apart anyway.
 const MOST: usize = 1500;
+/// Sparks in the fountain that every beat sets off.
+const FOUNTAIN: usize = 90;
 
 impl Default for Particles {
     fn default() -> Self {
         Self {
             sparks: Vec::new(),
             heights: Vec::new(),
+            beat: 0,
             random: Random(1),
         }
     }
@@ -66,7 +71,10 @@ impl Visual for Particles {
 
     fn draw(&mut self, scene: &Scene, area: Rect, buffer: &mut Buffer) {
         // After a long break, such as a suspended computer, don't leap.
-        let passed = scene.passed.as_secs_f32().min(0.1);
+        let mut passed = scene.passed.as_secs_f32().min(0.1);
+        if scene.calm {
+            passed *= 0.4;
+        }
         for spark in &mut self.sparks {
             spark.x += spark.speed_x * passed;
             spark.y += spark.speed_y * passed;
@@ -90,6 +98,18 @@ impl Visual for Particles {
             }
         }
 
+        if self.beat != scene.beat.count {
+            self.beat = scene.beat.count;
+            for _ in 0..if scene.calm { 0 } else { FOUNTAIN } {
+                let away = self.random.next() - 0.5;
+                self.throw(0.5 + 0.06 * away, 0.95);
+                if let Some(spark) = self.sparks.last_mut() {
+                    spark.speed_x = 0.5 * away;
+                    spark.note = 2.0 * away.abs();
+                }
+            }
+        }
+
         let (width, height) = Dots::size(area);
         let mut dots = Dots::new(area);
         for spark in &self.sparks {
@@ -101,7 +121,7 @@ impl Visual for Particles {
             );
             // Sparks cool down as they fall.
             let light = (0.75 + 0.35 * spark.speed_y).clamp(0.25, 1.0);
-            let color = scene.theme.color(spark.note, light);
+            let color = scene.color(spark.note, light);
             dots.line(tail, to_dots(spark.x, spark.y), color);
         }
         dots.paint(buffer);

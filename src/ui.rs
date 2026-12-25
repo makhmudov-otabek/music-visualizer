@@ -24,12 +24,15 @@ pub fn draw(
     source: &str,
     delay: Option<Duration>,
 ) {
+    let tempo = scene.beat.tempo;
     let [visual_area, help_area] = areas(frame.area());
     visual.draw(scene, visual_area, frame.buffer_mut());
     let help = help(
         visual.name(),
         scene.theme.name,
         source,
+        tempo,
+        scene.calm,
         delay,
         help_area.width,
     );
@@ -37,11 +40,23 @@ pub fn draw(
 }
 
 /// As much help as fits into the width.
-fn help(visual: &str, theme: &str, source: &str, delay: Option<Duration>, width: u16) -> String {
+fn help(
+    visual: &str,
+    theme: &str,
+    source: &str,
+    tempo: Option<f32>,
+    calm: bool,
+    delay: Option<Duration>,
+    width: u16,
+) -> String {
+    let source = tempo.map_or(source.to_string(), |tempo| {
+        format!("{source} · {tempo:.0} BPM")
+    });
+    let calm = if calm { "calm on" } else { "calm" };
     let delay = delay.map_or(String::new(), |delay| {
         format!(" ({} ms)", delay.as_millis())
     });
-    let keys = format!("←→ {visual} · ↑↓ {theme} · d delay{delay} · q quit");
+    let keys = format!("←→ {visual} · ↑↓ {theme} · c {calm} · d delay{delay} · q quit");
     [format!("{source} · {keys}"), keys]
         .into_iter()
         .find(|help| help.chars().count() <= usize::from(width))
@@ -56,13 +71,16 @@ mod tests {
     fn help_gets_shorter_in_a_narrow_window() {
         let help = |width| {
             let delay = Some(Duration::from_millis(31));
-            help("Bars", "Neon", "Headset", delay, width)
+            help("Bars", "Neon", "Headset", Some(127.8), false, delay, width)
         };
         assert_eq!(
-            help(80),
-            "Headset · ←→ Bars · ↑↓ Neon · d delay (31 ms) · q quit"
+            help(90),
+            "Headset · 128 BPM · ←→ Bars · ↑↓ Neon · c calm · d delay (31 ms) · q quit"
         );
-        assert_eq!(help(50), "←→ Bars · ↑↓ Neon · d delay (31 ms) · q quit");
+        assert_eq!(
+            help(60),
+            "←→ Bars · ↑↓ Neon · c calm · d delay (31 ms) · q quit"
+        );
         assert_eq!(help(20), "←→ Bars · q quit");
     }
 }

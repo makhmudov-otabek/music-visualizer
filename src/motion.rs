@@ -15,12 +15,18 @@ pub struct Bar {
 /// Everything that moves, from one frame to the next.
 #[derive(Default)]
 pub struct Motion {
+    /// Move less and more slowly.
+    calm: bool,
     gain: Gain,
     idle: Idle,
     bars: Vec<Bar>,
 }
 
 impl Motion {
+    pub fn set_calm(&mut self, calm: bool) {
+        self.calm = calm;
+    }
+
     /// Takes the strengths of the left and the right channel in decibels, low notes
     /// first, and moves the bars toward them. Low notes meet in the middle.
     pub fn update(&mut self, [left, right]: [&[f32]; 2], silent: bool, passed: Duration) -> &Self {
@@ -32,7 +38,7 @@ impl Motion {
         // The number of bars changes with the size of the window.
         self.bars.resize(left.len() + right.len(), Bar::default());
         for (bar, strength) in self.bars.iter_mut().zip(strengths()) {
-            bar.follow(self.gain.height(strength), passed);
+            bar.follow(self.gain.height(strength), self.calm, passed);
         }
         self.idle.update(silent, passed);
         self.idle.lift(&mut self.bars);
@@ -56,15 +62,23 @@ impl Bar {
     const RISE: f32 = 0.01;
     /// How much of the screen a bar falls in a second.
     const FALL: f32 = 1.3;
+    /// The same for calm bars.
+    const CALM_RISE: f32 = 0.3;
+    const CALM_FALL: f32 = 0.3;
     /// Seconds a peak stays where it is, and how quickly it speeds up after that.
     const PEAK_HANGS: f32 = 0.4;
     const PEAK_GRAVITY: f32 = 2.0;
 
-    fn follow(&mut self, target: f32, passed: f32) {
-        if target > self.height {
-            self.height += (target - self.height) * (1.0 - (-passed / Self::RISE).exp());
+    fn follow(&mut self, target: f32, calm: bool, passed: f32) {
+        let (rise, fall) = if calm {
+            (Self::CALM_RISE, Self::CALM_FALL)
         } else {
-            self.height = (self.height - Self::FALL * passed).max(target);
+            (Self::RISE, Self::FALL)
+        };
+        if target > self.height {
+            self.height += (target - self.height) * (1.0 - (-passed / rise).exp());
+        } else {
+            self.height = (self.height - fall * passed).max(target);
         }
 
         self.peak_age += passed;
@@ -245,27 +259,37 @@ mod tests {
     #[test]
     fn bars_rise_faster_than_they_fall() {
         let mut bar = Bar::default();
-        bar.follow(1.0, 0.016);
+        bar.follow(1.0, false, 0.016);
         let up = bar.height;
         assert!(up > 0.5);
-        bar.follow(0.0, 0.016);
+        bar.follow(0.0, false, 0.016);
         let down = up - bar.height;
         assert!(down > 0.0 && down < up / 5.0);
     }
 
     #[test]
+    fn calm_bars_move_slowly() {
+        let mut bar = Bar::default();
+        for target in [1.0, 0.0, 1.0, 0.0] {
+            let before = bar.height;
+            (0..6).for_each(|_| bar.follow(target, true, 0.016));
+            assert!((bar.height - before).abs() < 0.3);
+        }
+    }
+
+    #[test]
     fn peaks_hang_and_then_fall_onto_the_bar() {
         let mut bar = Bar::default();
-        (0..30).for_each(|_| bar.follow(0.9, 0.016));
+        (0..30).for_each(|_| bar.follow(0.9, false, 0.016));
         let top = bar.peak;
-        (0..20).for_each(|_| bar.follow(0.2, 0.016));
+        (0..20).for_each(|_| bar.follow(0.2, false, 0.016));
         assert_eq!(bar.peak, top);
         assert!(bar.height < top - 0.3);
 
         let mut steps = Vec::new();
         for _ in 0..120 {
             let before = bar.peak;
-            bar.follow(0.2, 0.016);
+            bar.follow(0.2, false, 0.016);
             assert!(bar.peak >= bar.height);
             steps.push(before - bar.peak);
         }

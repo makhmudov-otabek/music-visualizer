@@ -82,7 +82,7 @@ impl Analyzer {
 }
 
 /// Splits samples into frequencies.
-struct Spectrum {
+pub struct Spectrum {
     fft: Arc<dyn RealToComplex<f32>>,
     /// Fades both ends of the samples to zero. Without it the abrupt ends would show
     /// up as frequencies that aren't in the music.
@@ -93,7 +93,8 @@ struct Spectrum {
 }
 
 impl Spectrum {
-    fn new(length: usize, fall: usize) -> Self {
+    /// `fall` says how quickly it reacts to new sound, in samples.
+    pub fn new(length: usize, fall: usize) -> Self {
         let fft = RealFftPlanner::new().plan_fft_forward(length);
         Self {
             window: window(length, fall),
@@ -105,7 +106,7 @@ impl Spectrum {
     }
 
     /// Looks at the newest samples.
-    fn measure(&mut self, samples: &[f32]) {
+    pub fn measure(&mut self, samples: &[f32]) {
         let newest = &samples[samples.len() - self.window.len()..];
         for ((faded, sample), window) in self.faded.iter_mut().zip(newest).zip(&self.window) {
             *faded = sample * window;
@@ -113,6 +114,12 @@ impl Spectrum {
         self.fft
             .process_with_scratch(&mut self.faded, &mut self.values, &mut self.scratch)
             .expect("the buffers were made by the FFT itself");
+    }
+
+    /// The strength of each frequency, low ones first. The loudest possible tone has 1.
+    pub fn amplitudes(&self) -> impl Iterator<Item = f32> {
+        let whole = self.window.len() as f32 / 4.0;
+        self.values.iter().map(move |value| value.norm() / whole)
     }
 
     /// The power between two frequencies, given as parts of the sample rate. The

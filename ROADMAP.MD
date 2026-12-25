@@ -76,12 +76,12 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 4: Feel the beat
 
-- [ ] Detect beats from sudden rises in bass energy
-- [ ] Estimate the tempo in beats per minute
-- [ ] Visuals react to beats: pulses, bursts, color changes
-- [ ] Limit how strongly and how often the screen can flash
-- [ ] A reduced-motion option
-- [ ] Tests with a generated beat at a known tempo
+- [x] Detect beats from sudden rises in bass energy
+- [x] Estimate the tempo in beats per minute
+- [x] Visuals react to beats: pulses, bursts, color changes
+- [x] Limit how strongly and how often the screen can flash
+- [x] A reduced-motion option
+- [x] Tests with a generated beat at a known tempo
 
 **Done when:** you can tell the beat with the sound turned off.
 
@@ -145,4 +145,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 4: feel the beat.
+Milestone 5: a GPU window.

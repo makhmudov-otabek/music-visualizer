@@ -1,4 +1,5 @@
 mod analysis;
+mod beat;
 mod capture;
 mod motion;
 mod signal;
@@ -25,9 +26,10 @@ use ratatui::{
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use analysis::Analyzer;
+use beat::{Beat, BeatDetector};
 use capture::Frame;
 use motion::Motion;
-use signal::TestTone;
+use signal::{Drums, TestTone};
 use visuals::Scene;
 
 const USAGE: &str = "\
@@ -37,6 +39,7 @@ the right one on the right, low notes in the middle.
 Keys:
   left, right     Change the picture
   up, down        Change the colors
+  c               Calm: move less and more slowly, without a beat
   d               Show the delay between sound and picture
   q               Quit
 
@@ -44,7 +47,10 @@ Usage: music-visualizer [options]
 
   --list          List the audio outputs
   --device NAME   Listen to this output: its number in the list or part of its name
+  --reduced-motion
+                  Start calm
   --test-tone     Use a made-up sound (silent) instead of an audio output
+  --test-beat BPM Use made-up drums (silent) with this tempo
   --help          Show this help";
 
 const FRAME: Duration = Duration::from_micros(1_000_000 / 60);
@@ -55,16 +61,26 @@ const SILENCE: f32 = 0.0005;
 
 #[derive(Debug, PartialEq)]
 enum Command {
-    Listen { device: Option<String> },
-    TestTone,
+    Show { source: Source, calm: bool },
     List,
     Help,
 }
 
+/// Where the sound comes from.
+#[derive(Debug, PartialEq)]
+enum Source {
+    Output(Option<String>),
+    TestTone,
+    TestBeat(f32),
+}
+
 fn main() -> ExitCode {
     let result = match parse_args(std::env::args().skip(1)) {
-        Ok(Command::Listen { device }) => listen(device.as_deref()),
-        Ok(Command::TestTone) => play_test_tone(),
+        Ok(Command::Show { source, calm }) => match source {
+            Source::Output(device) => listen(device.as_deref(), calm),
+            Source::TestTone => play(TestTone::default(), "Test tone", calm),
+            Source::TestBeat(tempo) => play(Drums::new(tempo), "Test beat", calm),
+        },
         Ok(Command::List) => list(),
         Ok(Command::Help) => {
             println!("{USAGE}");
@@ -82,17 +98,27 @@ fn main() -> ExitCode {
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
-    let mut device = None;
+    let mut source = Source::Output(None);
+    let mut calm = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(Command::Help),
             "--list" => return Ok(Command::List),
-            "--test-tone" => return Ok(Command::TestTone),
-            "--device" => device = Some(args.next().ok_or("--device needs a name or number")?),
+            "--reduced-motion" => calm = true,
+            "--test-tone" => source = Source::TestTone,
+            "--test-beat" => {
+                let tempo = args.next().and_then(|tempo| tempo.parse().ok());
+                let tempo = tempo.filter(|tempo| (30.0..=300.0).contains(tempo));
+                source = Source::TestBeat(tempo.ok_or("--test-beat needs a tempo from 30 to 300")?);
+            }
+            "--device" => {
+                let name = args.next().ok_or("--device needs a name or number")?;
+                source = Source::Output(Some(name));
+            }
             other => return Err(format!("unknown option: {other}")),
         }
     }
-    Ok(Command::Listen { device })
+    Ok(Command::Show { source, calm })
 }
 
 fn list() -> Result<(), String> {
@@ -107,7 +133,7 @@ fn list() -> Result<(), String> {
     Ok(())
 }
 
-fn listen(device: Option<&str>) -> Result<(), String> {
+fn listen(device: Option<&str>, calm: bool) -> Result<(), String> {
     let outputs = capture::outputs()?;
     let output = capture::choose(&outputs, device)?;
     let (mut writer, reader) = sound_queue(output.sample_rate());
@@ -115,25 +141,28 @@ fn listen(device: Option<&str>) -> Result<(), String> {
 
     // Listening ends when this is dropped, so it has to stay alive.
     let _stream = output.listen(move |frames, age| writer.send(frames, age), sender)?;
-    show(reader, &output.name, || problems.try_recv().ok())
+    show(reader, &output.name, calm, || problems.try_recv().ok())
 }
 
 /// Makes sound at the speed a real device would.
-fn play_test_tone() -> Result<(), String> {
+fn play(
+    mut sound: impl Iterator<Item = Frame> + Send + 'static,
+    name: &str,
+    calm: bool,
+) -> Result<(), String> {
     let (mut writer, reader) = sound_queue(signal::SAMPLE_RATE);
     thread::spawn(move || {
         const BLOCK: usize = 480;
-        let mut tone = TestTone::default();
         let mut frames = [[0.0; 2]; BLOCK];
         let mut next = Instant::now();
         while !writer.queue.is_abandoned() {
-            frames.fill_with(|| tone.next().unwrap_or_default());
+            frames.fill_with(|| sound.next().unwrap_or_default());
             writer.send(&frames, Duration::ZERO);
             next += Duration::from_secs(1) * BLOCK as u32 / signal::SAMPLE_RATE;
             thread::sleep(next.saturating_duration_since(Instant::now()));
         }
     });
-    show(reader, "Test tone", || None)
+    show(reader, name, calm, || None)
 }
 
 /// Carries sound from the audio thread to the drawing thread without either ever
@@ -199,11 +228,12 @@ impl Clock {
 fn show(
     reader: SoundReader,
     source: &str,
+    calm: bool,
     problem: impl Fn() -> Option<String>,
 ) -> Result<(), String> {
     // `init` switches to a full-screen view and also restores the terminal on a panic.
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, reader, source, problem);
+    let result = run(&mut terminal, reader, source, calm, problem);
     // Restore before returning, so an error is printed to a normal terminal.
     ratatui::restore();
     result
@@ -214,10 +244,12 @@ fn run(
     terminal: &mut DefaultTerminal,
     mut reader: SoundReader,
     source: &str,
+    mut calm: bool,
     problem: impl Fn() -> Option<String>,
 ) -> Result<(), String> {
     let failed = |error: io::Error| error.to_string();
     let mut channels = [(); 2].map(|()| Analyzer::new(reader.sample_rate));
+    let mut beats = BeatDetector::new(reader.sample_rate);
     let mut motion = Motion::default();
     let mut frames = vec![[0.0; 2]; reader.sample_rate as usize];
     let mut last_frame = Instant::now();
@@ -240,6 +272,7 @@ fn run(
             for (side, analyzer) in channels.iter_mut().enumerate() {
                 analyzer.hear(new.iter().map(|frame| frame[side]));
             }
+            beats.hear(new.iter().map(|[left, right]| (left + right) / 2.0));
             last_sound = now;
             if new.iter().flatten().any(|sample| sample.abs() > SILENCE) {
                 last_loud = now;
@@ -248,16 +281,25 @@ fn run(
             for analyzer in &mut channels {
                 analyzer.hear_silence(passed);
             }
+            beats.hear_silence(passed);
         }
 
         let visual_now = visuals[visual].as_mut();
         let [area, _] = ui::areas(terminal.size().map_err(failed)?.into());
         let count = visual_now.bars_per_side(area);
         let [left, right] = channels.each_mut().map(|channel| channel.strengths(count));
+        let mut beat = beats.update(passed);
+        if calm {
+            // The tempo is still shown, but nothing moves with it.
+            beat = Beat { pulse: 0.0, ..beat };
+        }
+        motion.set_calm(calm);
         let scene = Scene {
             motion: motion.update([&left, &right], now - last_loud > SILENT_AFTER, passed),
             sound: channels.each_ref().map(Analyzer::recent),
+            beat,
             theme: &themes[theme],
+            calm,
             passed,
         };
         let shown_delay = show_delay.then_some(delay);
@@ -273,6 +315,7 @@ fn run(
         match wait_for_key(now + FRAME).map_err(failed)? {
             Some(Key::Quit) => return Ok(()),
             Some(Key::Delay) => show_delay = !show_delay,
+            Some(Key::Calm) => calm = !calm,
             Some(Key::Visual(step)) => visual = turn(visual, step, visuals.len()),
             Some(Key::Theme(step)) => {
                 // The desktop may have changed its colors in the meantime.
@@ -287,6 +330,7 @@ fn run(
 enum Key {
     Quit,
     Delay,
+    Calm,
     /// Go this many visuals or themes further.
     Visual(isize),
     Theme(isize),
@@ -309,6 +353,7 @@ fn wait_for_key(next_frame: Instant) -> io::Result<Option<Key>> {
             match key.code {
                 _ if ctrl_c => return Ok(Some(Key::Quit)),
                 KeyCode::Char('q') => return Ok(Some(Key::Quit)),
+                KeyCode::Char('c') => return Ok(Some(Key::Calm)),
                 KeyCode::Char('d') => return Ok(Some(Key::Delay)),
                 KeyCode::Left => return Ok(Some(Key::Visual(-1))),
                 KeyCode::Right => return Ok(Some(Key::Visual(1))),
@@ -396,12 +441,21 @@ mod tests {
 
     #[test]
     fn reads_options() {
-        assert_eq!(parse(&[]), Ok(Command::Listen { device: None }));
-        let device = Some("usb".to_string());
-        assert_eq!(parse(&["--device", "usb"]), Ok(Command::Listen { device }));
+        let show = |source, calm| Ok(Command::Show { source, calm });
+        assert_eq!(parse(&[]), show(Source::Output(None), false));
+        let device = Source::Output(Some("usb".to_string()));
+        assert_eq!(parse(&["--device", "usb"]), show(device, false));
+        let beat = Source::TestBeat(127.5);
+        assert_eq!(
+            parse(&["--reduced-motion", "--test-beat", "127.5"]),
+            show(beat, true)
+        );
         assert_eq!(parse(&["--list"]), Ok(Command::List));
-        assert_eq!(parse(&["--test-tone"]), Ok(Command::TestTone));
+        assert_eq!(parse(&["--test-tone"]), show(Source::TestTone, false));
         assert!(parse(&["--device"]).is_err());
+        for wrong in ["fast", "NaN", "0", "1000"] {
+            assert!(parse(&["--test-beat", wrong]).is_err());
+        }
         assert!(parse(&["--loud"]).is_err());
     }
 }

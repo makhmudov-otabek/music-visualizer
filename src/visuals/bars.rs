@@ -23,12 +23,14 @@ impl Visual for Bars {
         let left = area.x + area.width.saturating_sub(used) / 2;
         for (i, bar) in bars.iter().enumerate() {
             let note = note_at((i as f32 + 0.5) / bars.len() as f32);
+            // The bars hop on the beat.
+            let height = bar.height * (0.92 + 0.08 * scene.beat.pulse);
             let peak_row = peak_row(bar.peak, area.height);
             let x = left + i as u16 * (BAR_WIDTH + GAP);
             for row in 0..area.height {
                 // Brighter toward the top.
                 let light = 0.45 + 0.55 * f32::from(row + 1) / f32::from(area.height);
-                let (symbol, light) = match block(bar.height, row, area.height) {
+                let (symbol, light) = match block(height, row, area.height) {
                     Some(block) => (block, light),
                     None if peak_row == Some(row) => ('▁', 1.0),
                     None => continue,
@@ -37,7 +39,7 @@ impl Visual for Bars {
                 for x in (x..x + BAR_WIDTH).filter(|x| *x < area.right()) {
                     buffer[(x, y)]
                         .set_char(symbol)
-                        .set_fg(scene.theme.color(note, light));
+                        .set_fg(scene.color(note, light));
                 }
             }
         }
