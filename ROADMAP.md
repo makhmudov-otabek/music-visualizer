@@ -105,7 +105,7 @@ Each milestone ends with something you can run. Finish one before starting the n
 - [x] Settings file: style, theme, number of bars, sensitivity
 - [x] Choose the audio device and handle headphones being plugged in or out
 - [x] README with a recording, and the MIT license
-- [ ] Automatic tests and lint checks on Linux, Windows and macOS
+- [x] Automatic tests and lint checks on Linux, Windows and macOS
 - [ ] Release files for all three systems
 
 **Done when:** someone else can install it, play a song and see it move.

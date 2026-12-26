@@ -70,6 +70,53 @@ sensitivity = 1.2
 You can also choose the number of bars, the frame rate, a fixed audio output and
 whether to open a window.
 
+## Performance
+
+It is light enough to leave running while you do something else. In the terminal it
+needs about 9 MB of memory and a small part of one processor core. The window needs more
+memory, and its load depends on its size and on how many pictures a second your screen
+shows.
+
+**In the terminal**, at 60 pictures a second:
+
+| Picture | Terminal size | CPU (one core = 100 %) | RAM |
+|---|---|---|---|
+| Bars | 80 × 24 | 5.5 % | 8 MB |
+| Bars | 200 × 50 | 9.6 % | 9 MB |
+| Wave | 200 × 50 | 5.3 % | 8 MB |
+| Circle | 200 × 50 | 6.1 % | 8 MB |
+| Particles | 200 × 50 | 10.4 % | 8 MB |
+| Waterfall | 200 × 50 | 15.3 % | 9 MB |
+| Bars, no music playing | 200 × 50 | 4.1 % | 8 MB |
+
+The graphics card isn't used here. Your terminal also has to draw the text, and that work
+is not included. The version that can also open a window needs 13 to 15 MB in the
+terminal.
+
+**In a window:**
+
+| Picture | Window size | Pictures a second | CPU (one core = 100 %) | RAM | GPU | Graphics memory |
+|---|---|---|---|---|---|---|
+| Halo | 960 × 600 | 60 | 5.7 % | 132 MB | 4 % | 174 MB |
+| Aurora | 960 × 600 | 60 | 5.5 % | 132 MB | 4 % | 179 MB |
+| Halo | 1920 × 1080 | 60 | 6.5 % | 133 MB | 10 % | 201 MB |
+| Aurora | 1920 × 1080 | 60 | 6.5 % | 133 MB | 11 % | 197 MB |
+| Halo | 1920 × 1080 | 160 | 11.9 % | 133 MB | 28 % | 197 MB |
+| Aurora | 1920 × 1080 | 160 | 12.0 % | 133 MB | 28 % | 204 MB |
+| Halo, no music playing | 1920 × 1080 | 160 | 10.7 % | 134 MB | 28 % | 197 MB |
+
+Graphics built into the processor, as in this test, has no memory of its own and takes it
+from the RAM.
+
+**How it was measured:** version 0.1.0 on Linux, on a laptop with an Intel Core i7-12700H
+and its built-in graphics, playing a song. Each number is the average of three runs of 8
+seconds, read from the Linux kernel's figures for this one program. The window was on a
+virtual screen. The processor and the graphics chip chose their own speed, so expect
+other numbers on your computer. Windows and macOS were not measured.
+
+**To use less:** choose Wave or Circle, make the window smaller, or set a lower
+`frame_rate` for the terminal in the settings file.
+
 ## Sensitive to flashing or motion?
 
 The beat never pulses more than three times a second, and a pulse changes the
