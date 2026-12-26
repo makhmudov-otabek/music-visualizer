@@ -116,6 +116,12 @@ terminal.
 Graphics built into the processor, as in this test, has no memory of its own and takes it
 from the RAM.
 
+**When nothing plays:** the tables are from version 0.1.0. Since then, it rests after
+five seconds of silence and draws 30 pictures a second until there is sound again. For a
+1920 × 1080 window at 160 pictures a second, that brought the GPU from 25 % down to 5 %.
+The processor has about two thirds less to do in that window, and 40 % less in the
+terminal.
+
 **How it was measured:** version 0.1.0 on Linux, on a laptop with an Intel Core i7-12700H
 and its built-in graphics, playing a song. Each number is the average of three runs of 8
 seconds, read from the Linux kernel's figures for this one program. The window was on a

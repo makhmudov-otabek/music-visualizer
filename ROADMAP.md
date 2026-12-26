@@ -117,8 +117,8 @@ Each milestone ends with something you can run. Finish one before starting the n
 - [x] Ask the players for the current song (Linux, MPRIS)
 - [x] Show its title and artist
 - [x] A theme with the colors of the cover that fades from song to song
-- [ ] Draw less often when nothing plays, to save power
-- [ ] `--help` works when only a part of it is read (`--help | head`)
+- [x] Draw less often when nothing plays, to save power
+- [x] `--help` works when only a part of it is read (`--help | head`)
 
 **Done when:** every song looks different without touching a key.
 

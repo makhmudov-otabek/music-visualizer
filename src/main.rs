@@ -19,7 +19,7 @@ mod visuals;
 mod window;
 
 use std::{
-    io,
+    io::{self, Write},
     path::PathBuf,
     process::ExitCode,
     sync::mpsc::{self, Receiver},
@@ -34,7 +34,7 @@ use ratatui::{
 
 use capture::Frame;
 use config::Config;
-use player::{News, Player, sound_queue, turn};
+use player::{News, Player, REST, REST_CHECK, sound_queue, turn};
 use signal::{Drums, TestTone};
 
 const USAGE: &str = "\
@@ -101,11 +101,10 @@ fn main() -> ExitCode {
         Ok(Command::Show(options)) => start(options),
         Ok(Command::List) => list(),
         Ok(Command::Help) => {
-            println!("{USAGE}");
-            if let Some(path) = config::default_path() {
-                println!("\nSettings: {}", path.display());
-            }
-            Ok(())
+            let settings = config::default_path().map_or(String::new(), |path| {
+                format!("\n\nSettings: {}", path.display())
+            });
+            say(&format!("{USAGE}{settings}"))
         }
         Err(message) => Err(format!("{message}\n\n{USAGE}")),
     };
@@ -115,6 +114,15 @@ fn main() -> ExitCode {
             eprintln!("{message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Prints this. It is fine if nobody reads to the end, as in `--help | head`.
+fn say(text: &str) -> Result<(), String> {
+    let mut out = io::stdout();
+    match writeln!(out, "{text}").and_then(|()| out.flush()) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error.to_string()),
+        _ => Ok(()),
     }
 }
 
@@ -185,13 +193,14 @@ fn load_config(path: Option<PathBuf>) -> Result<Config, String> {
 fn list() -> Result<(), String> {
     let outputs = follow::list()?;
     if outputs.is_empty() {
-        println!("No audio outputs found.");
+        return say("No audio outputs found.");
     }
+    let mut lines = Vec::new();
     for (number, (name, is_default)) in (1..).zip(outputs) {
         let note = if is_default { " (default)" } else { "" };
-        println!("{number}  {name}{note}");
+        lines.push(format!("{number}  {name}{note}"));
     }
-    Ok(())
+    say(&lines.join("\n"))
 }
 
 /// Makes sound at the speed a real device would.
@@ -241,7 +250,7 @@ fn run(terminal: &mut DefaultTerminal, mut player: Player, config: &Config) -> R
         .unwrap_or(0);
     let mut show_delay = false;
     loop {
-        let next_frame = Instant::now() + every;
+        let start = Instant::now();
         let visual_now = visuals[visual].as_mut();
         let [_, area, _] = ui::areas(
             terminal.size().map_err(failed)?.into(),
@@ -254,7 +263,12 @@ fn run(terminal: &mut DefaultTerminal, mut player: Player, config: &Config) -> R
             .map_err(failed)?;
         player.shown();
 
-        match wait_for_key(next_frame).map_err(failed)? {
+        let mut key = wait_for_key(start + every).map_err(failed)?;
+        while key.is_none() && start.elapsed() < REST && player.can_rest() {
+            let soon = (Instant::now() + REST_CHECK).min(start + REST);
+            key = wait_for_key(soon).map_err(failed)?;
+        }
+        match key {
             Some(Key::Quit) => return Ok(()),
             Some(Key::Delay) => show_delay = !show_delay,
             Some(Key::Calm) => player.calm = !player.calm,

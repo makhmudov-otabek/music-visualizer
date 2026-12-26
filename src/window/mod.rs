@@ -12,12 +12,12 @@ use std::{
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, KeyEvent, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key, NamedKey},
     window::{Fullscreen, Window, WindowId},
 };
 
-use crate::player::{Player, turn};
+use crate::player::{Player, REST, REST_CHECK, turn};
 pub use painter::VISUALS;
 use painter::{BARS, Painter, Shaders};
 
@@ -43,6 +43,7 @@ pub fn show(player: Player, visual: usize, shaders: Option<PathBuf>) -> Result<(
         screen: None,
         visual,
         show_delay: false,
+        next: None,
         checked: Instant::now(),
         problem: None,
     };
@@ -60,6 +61,8 @@ struct App {
     screen: Option<Screen>,
     visual: usize,
     show_delay: bool,
+    /// When to draw again while nothing plays. Otherwise it is right away.
+    next: Option<Instant>,
     checked: Instant,
     /// Why the window was closed, if not by the user.
     problem: Option<String>,
@@ -87,7 +90,11 @@ impl ApplicationHandler for App {
                     screen.resize([size.width, size.height]);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => self.press(events, &event),
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.press(events, &event);
+                // Show what changed without a delay.
+                self.next = self.next.map(|_| Instant::now());
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(problem) = self.redraw() {
                     self.fail(events, problem);
@@ -95,6 +102,24 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+
+    /// Runs after all events. While resting, it comes back every few milliseconds.
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let now = Instant::now();
+        events.set_control_flow(match self.next {
+            Some(next) if now < next && self.player.can_rest() => {
+                ControlFlow::WaitUntil(next.min(now + REST_CHECK))
+            }
+            Some(_) => {
+                self.next = None;
+                if let Some(screen) = &self.screen {
+                    screen.window.request_redraw();
+                }
+                ControlFlow::Wait
+            }
+            None => ControlFlow::Wait,
+        });
     }
 }
 
@@ -108,6 +133,7 @@ impl App {
         let Some(screen) = &mut self.screen else {
             return Ok(());
         };
+        let start = Instant::now();
         if self.checked.elapsed() > NOW_AND_THEN {
             self.checked = Instant::now();
             if let Some(folder) = &self.folder {
@@ -159,7 +185,12 @@ impl App {
             // The window is hidden. Don't keep asking as fast as possible.
             thread::sleep(Duration::from_millis(20));
         }
-        screen.window.request_redraw();
+        if self.player.can_rest() {
+            self.next = Some(start + REST);
+        } else {
+            self.next = None;
+            screen.window.request_redraw();
+        }
         Ok(())
     }
 

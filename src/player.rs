@@ -26,6 +26,12 @@ use crate::{
 const SILENT_AFTER: Duration = Duration::from_millis(100);
 /// Sound that never gets louder than this counts as silence (-66 decibels).
 const SILENCE: f32 = 0.0005;
+/// After this much silence, only the slow idle wave is left to see.
+const RESTS_AFTER: Duration = Duration::from_secs(5);
+/// The time from picture to picture while resting, which is enough for a slow wave.
+pub const REST: Duration = Duration::from_millis(33);
+/// How often to check while resting whether there is sound again.
+pub const REST_CHECK: Duration = Duration::from_millis(8);
 /// How long the colors take to change to those of the next song.
 const FADE: Duration = Duration::from_millis(1500);
 
@@ -178,7 +184,7 @@ impl Player {
             self.beats
                 .hear(new.iter().map(|[left, right]| (left + right) / 2.0));
             self.last_sound = now;
-            if new.iter().flatten().any(|sample| sample.abs() > SILENCE) {
+            if is_loud(new) {
                 self.last_loud = now;
             }
         } else if now - self.last_sound > SILENT_AFTER {
@@ -208,6 +214,15 @@ impl Player {
         }
     }
 
+    /// Whether nothing plays, so that fewer pictures are enough. It is false as soon as
+    /// new sound arrives, even if that wasn't taken in yet.
+    pub fn can_rest(&mut self) -> bool {
+        let fading = self.songs.is_some() && self.fade.2 < 1.0;
+        self.last_loud.elapsed() > RESTS_AFTER
+            && !fading
+            && !self.reader.as_mut().is_some_and(SoundReader::has_sound)
+    }
+
     /// Must be called when the last scene is on the screen, to measure the delay.
     pub fn shown(&mut self) {
         // Averaged over about a second, so the number can be read.
@@ -233,6 +248,11 @@ impl Player {
         }
         self.theme = turn(self.theme, step, self.themes.len());
     }
+}
+
+/// Whether there is anything to hear.
+fn is_loud(frames: &[Frame]) -> bool {
+    frames.iter().flatten().any(|sample| sample.abs() > SILENCE)
 }
 
 /// Goes from one of `count` things to another. After the last one comes the first.
@@ -281,6 +301,17 @@ impl SoundWriter {
     /// Whether somebody still takes the sound out of the queue.
     pub fn is_heard(&self) -> bool {
         !self.queue.is_abandoned()
+    }
+}
+
+impl SoundReader {
+    /// Whether anything can be heard in the waiting sound. It is left in the queue.
+    fn has_sound(&mut self) -> bool {
+        let waiting = self.queue.slots();
+        self.queue.read_chunk(waiting).is_ok_and(|chunk| {
+            let (first, second) = chunk.as_slices();
+            is_loud(first) || is_loud(second)
+        })
     }
 }
 
@@ -343,6 +374,26 @@ mod tests {
         news.send(News::Waiting("Headset".into())).unwrap();
         assert_eq!(player.listen(4).source, "Waiting for Headset");
         assert!(player.reader.is_none());
+    }
+
+    #[test]
+    fn rests_in_silence_until_there_is_sound() {
+        let (news, receiver) = mpsc::channel();
+        let mut player = Player::new(receiver, None, &Config::default());
+        let (mut writer, reader) = sound_queue(48_000);
+        let name = "Speakers".to_string();
+        news.send(News::Listening { reader, name }).unwrap();
+        player.listen(4);
+        assert!(!player.can_rest(), "a short pause");
+        player.last_loud -= RESTS_AFTER;
+        assert!(player.can_rest());
+        writer.send(&[[0.0, 0.0001]; 480], Duration::ZERO);
+        assert!(player.can_rest(), "too faint to hear");
+        writer.send(&[[0.0, 0.1]; 480], Duration::ZERO);
+        assert!(!player.can_rest());
+        // Looking at the sound didn't take it away.
+        assert_eq!(player.listen(4).sound[1].last(), Some(&0.1));
+        assert!(!player.can_rest());
     }
 
     #[test]
