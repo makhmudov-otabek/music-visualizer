@@ -119,6 +119,9 @@ Each milestone ends with something you can run. Finish one before starting the n
 - [x] A theme with the colors of the cover that fades from song to song
 - [x] Draw less often when nothing plays, to save power
 - [x] `--help` works when only a part of it is read (`--help | head`)
+- [x] `w` goes from the terminal to the window and back
+- [x] The cover turns inside the halo, with the title of the song below
+- [x] A tunnel that speeds up on the beat
 
 **Done when:** every song looks different without touching a key.
 
@@ -157,7 +160,7 @@ Start with fewer files and split them up as they grow.
 
 ## Later ideas
 
-- Show the song on Windows and macOS too, and the cover itself
+- Show the song on Windows and macOS too
 - Visuals written by users as small scripts
 - Terminal Garden plants that dance to the music
 - Use it as a live desktop wallpaper

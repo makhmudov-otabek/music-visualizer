@@ -13,7 +13,7 @@ const TEMPLATE: &str = "\
 
 # What to show first.
 # In the terminal: Bars, Wave, Circle, Particles or Waterfall
-# In a window: Halo or Aurora
+# In a window: Halo, Aurora or Tunnel
 # style = 'Bars'
 
 # Colors: Cover (of the song, only on Linux), Omarchy (of the desktop, only there),

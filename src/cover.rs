@@ -1,21 +1,24 @@
-//! Finds the colors of a cover picture.
+//! Reads a cover picture and finds its colors.
 
 use std::{
     collections::BTreeMap, ffi::OsString, fs::File, io::BufReader, os::unix::ffi::OsStringExt,
-    path::PathBuf,
+    path::PathBuf, sync::Arc,
 };
 
 use image::{ImageReader, Limits};
 
-use crate::color::{Lab, Rgb};
+use crate::{
+    color::{Lab, Rgb},
+    song::Cover,
+};
 
 /// Bigger files are no covers.
 const MOST_BYTES: u64 = 30_000_000;
 const MOST_PIXELS: u32 = 8_000;
 
-/// The three colors that stand for the cover at this address, from dark to light. Only
-/// files on this computer are read, nothing is loaded from the internet.
-pub fn colors(address: &str) -> Option<[Rgb; 3]> {
+/// The cover at this address. Only files on this computer are read, nothing is loaded
+/// from the internet.
+pub fn read(address: &str) -> Option<Arc<Cover>> {
     let file = File::open(path(address)?).ok()?;
     let about = file.metadata().ok()?;
     if !about.is_file() || about.len() > MOST_BYTES {
@@ -29,9 +32,30 @@ pub fn colors(address: &str) -> Option<[Rgb; 3]> {
     limits.max_image_height = Some(MOST_PIXELS);
     limits.max_alloc = Some(300_000_000);
     reader.limits(limits);
-    let small = reader.decode().ok()?.thumbnail(64, 64).to_rgba8();
+    let whole = reader.decode().ok()?;
+    let small = whole.thumbnail(64, 64).to_rgba8();
     let seen = small.pixels().filter(|pixel| pixel.0[3] > 127);
-    pick(seen.map(|pixel| [pixel.0[0], pixel.0[1], pixel.0[2]]))
+    let colors = pick(seen.map(|pixel| [pixel.0[0], pixel.0[1], pixel.0[2]]))?;
+    Some(Arc::new(Cover {
+        colors,
+        #[cfg(feature = "window")]
+        picture: square(&whole),
+    }))
+}
+
+/// The middle of the picture. Where it can be seen through, it gets black.
+#[cfg(feature = "window")]
+fn square(whole: &image::DynamicImage) -> Vec<u8> {
+    let filter = image::imageops::FilterType::Triangle;
+    let mut square = whole
+        .resize_to_fill(Cover::SIDE, Cover::SIDE, filter)
+        .to_rgba8();
+    for pixel in square.pixels_mut() {
+        let [r, g, b, opaque] = pixel.0;
+        let on_black = |part: u8| (u16::from(part) * u16::from(opaque) / 255) as u8;
+        pixel.0 = [on_black(r), on_black(g), on_black(b), 255];
+    }
+    square.into_raw()
 }
 
 /// The path in an address such as `file:///home/me/My%20Music/cover.png`.
@@ -154,14 +178,17 @@ mod tests {
             .unwrap();
         std::fs::write(folder.join("c.png"), "not a picture").unwrap();
         for name in ["a.png", "b.png"] {
-            let colors = colors(&address(name)).unwrap();
+            let cover = read(&address(name)).unwrap();
+            let colors = cover.colors;
+            #[cfg(feature = "window")]
+            assert_eq!(cover.picture.len() as u32, 4 * Cover::SIDE * Cover::SIDE);
             for wanted in 0..3 {
                 let strongest = |color: &Rgb| (0..3).max_by_key(|i| color[*i]) == Some(wanted);
                 assert!(colors.iter().any(strongest), "{name}: {colors:?}");
             }
         }
         for name in ["c.png", "d.png", ""] {
-            assert_eq!(colors(&address(name)), None);
+            assert_eq!(read(&address(name)), None);
         }
         std::fs::remove_dir_all(folder).unwrap();
     }

@@ -19,12 +19,22 @@ struct Music {
     // Read these with bar() and wave().
     bars: array<vec4f, 32>,
     waves: array<vec4f, 64>,
+    // Grows with time, faster when the music is loud and on the beat.
+    travel: f32,
+    // How visible the cover and the title of the song are, from 0 to 1.
+    cover: f32,
+    caption: f32,
+    unused: f32,
 }
 
 @group(0) @binding(0) var<uniform> music: Music;
-// The picture before this one.
+// The picture before this one. Where its fourth number is less than 1, that part of it is
+// already in the colors of the screen instead of light.
 @group(0) @binding(1) var before: texture_2d<f32>;
 @group(0) @binding(2) var smooth_sampler: sampler;
+// The cover of the song, which is a square, and its title.
+@group(1) @binding(0) var song_cover: texture_2d<f32>;
+@group(1) @binding(1) var song_caption: texture_2d<f32>;
 
 const PI = 3.14159265;
 

@@ -10,7 +10,7 @@ use std::{
 
 use zbus::{Connection, OwnedVariant, block_on, connection};
 
-use crate::{color::Rgb, cover, song::Song};
+use crate::{cover, song::Song};
 
 /// How often the players are asked.
 const EVERY: Duration = Duration::from_secs(1);
@@ -48,11 +48,11 @@ fn connect() -> zbus::Result<Connection> {
 /// Returns when the connection breaks or nobody listens anymore.
 fn watch(connection: &Connection, songs: &Sender<Option<Song>>) {
     let mut turns = Turns::default();
-    let mut covers = Covers::default();
+    let mut covers = Covers::new();
     let mut last = None;
     while let Ok(players) = block_on(ask(connection)) {
         let song = turns.choose(players).map(|track| Song {
-            cover: covers.colors(&track, cover::colors),
+            cover: covers.cover(&track, cover::read),
             title: track.title,
             artist: track.artist,
         });
@@ -167,24 +167,28 @@ impl Turns {
     }
 }
 
-/// Remembers the colors of the current cover.
-#[derive(Default)]
-struct Covers {
+/// Remembers the current cover.
+struct Covers<Cover> {
     track: Track,
-    colors: Option<[Rgb; 3]>,
+    cover: Option<Cover>,
     found: bool,
     tries: u32,
 }
 
-impl Covers {
-    /// `read` finds the colors of the picture at an address.
-    fn colors(
-        &mut self,
-        track: &Track,
-        read: impl Fn(&str) -> Option<[Rgb; 3]>,
-    ) -> Option<[Rgb; 3]> {
+impl<Cover: Clone> Covers<Cover> {
+    fn new() -> Self {
+        Self {
+            track: Track::default(),
+            cover: None,
+            found: false,
+            tries: 0,
+        }
+    }
+
+    /// `read` gets the cover at an address.
+    fn cover(&mut self, track: &Track, read: impl Fn(&str) -> Option<Cover>) -> Option<Cover> {
         // Many players tell the title first and have the cover a moment later. Until
-        // then, the colors stay as they are.
+        // then, the old one stays.
         const TRIES: u32 = 4;
         let track = Track {
             playing: true,
@@ -196,13 +200,13 @@ impl Covers {
         }
         if !self.found && self.tries < TRIES {
             self.tries += 1;
-            let colors = self.track.cover.as_deref().and_then(read);
-            self.found = colors.is_some();
+            let cover = self.track.cover.as_deref().and_then(read);
+            self.found = cover.is_some();
             if self.found || self.tries == TRIES {
-                self.colors = colors;
+                self.cover = cover;
             }
         }
-        self.colors
+        self.cover.clone()
     }
 }
 
@@ -269,27 +273,27 @@ mod tests {
     }
 
     #[test]
-    fn the_colors_stay_until_the_next_cover_is_there() {
-        const RED: Option<[Rgb; 3]> = Some([[200, 0, 0]; 3]);
-        const BLUE: Option<[Rgb; 3]> = Some([[0, 0, 200]; 3]);
-        let mut covers = Covers::default();
+    fn the_cover_stays_until_the_next_one_is_there() {
+        const RED: Option<&str> = Some("red");
+        const BLUE: Option<&str> = Some("blue");
+        let mut covers = Covers::new();
         let (first, second) = (track(true, "a"), track(true, "b"));
         let with_cover = |track: &Track| Track {
             cover: Some("file:///x".into()),
             ..track.clone()
         };
-        assert_eq!(covers.colors(&with_cover(&first), |_| RED), RED);
+        assert_eq!(covers.cover(&with_cover(&first), |_| RED), RED);
         // It isn't read twice, not even when paused.
         let paused = Track {
             playing: false,
             ..with_cover(&first)
         };
-        assert_eq!(covers.colors(&paused, |_| panic!()), RED);
-        assert_eq!(covers.colors(&second, |_| BLUE), RED);
-        assert_eq!(covers.colors(&with_cover(&second), |_| None), RED);
-        assert_eq!(covers.colors(&with_cover(&second), |_| BLUE), BLUE);
+        assert_eq!(covers.cover(&paused, |_| panic!()), RED);
+        assert_eq!(covers.cover(&second, |_| BLUE), RED);
+        assert_eq!(covers.cover(&with_cover(&second), |_| None), RED);
+        assert_eq!(covers.cover(&with_cover(&second), |_| BLUE), BLUE);
         // A song without a cover.
-        let seen: Vec<_> = (0..5).map(|_| covers.colors(&first, |_| BLUE)).collect();
+        let seen: Vec<_> = (0..5).map(|_| covers.cover(&first, |_| BLUE)).collect();
         assert_eq!(seen, [BLUE, BLUE, BLUE, None, None]);
     }
 }

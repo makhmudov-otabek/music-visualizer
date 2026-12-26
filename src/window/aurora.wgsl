@@ -27,10 +27,10 @@ fn picture(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     let from_up = up - flow * music.passed;
     let from_place = place - sway * speed * music.passed;
     let start = vec2f(from_place, (1.0 - from_up) / 2.0);
-    let old = textureSampleLevel(before, smooth_sampler, start, 0.0).rgb;
+    let old = textureSampleLevel(before, smooth_sampler, start, 0.0);
     // Curtains hang in folds.
     let folds = 0.75 + 0.25 * sin(place * 70.0 * shape + 3.0 * sin(up * 2.0 + music.time * 0.4 * speed));
-    let trail = old * fade(mix(0.03, 0.22, folds * (0.4 + 0.6 * height)));
+    let trail = old.rgb * old.a * fade(mix(0.03, 0.22, folds * (0.4 + 0.6 * height)));
 
     // Keep the bright line itself out of the curtains, or they would be too bright.
     let glow = min(line_light, vec3f(3.0));

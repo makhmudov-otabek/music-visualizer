@@ -9,7 +9,7 @@ window of its own.
   player and browser.
 - **It fits every song.** Quiet and loud music both fill the screen.
 - **It knows the song.** On Linux, it shows the title and takes on the colors of the
-  cover.
+  cover, which turns like a record in the window.
 - **It feels the beat**, finds the tempo and moves with it.
 - **It keeps listening** when you plug in headphones.
 - **Your sound stays private.** It is never recorded and never leaves your computer.
@@ -23,10 +23,10 @@ unpack it and run `music-visualizer`.
 Or build it yourself with [Rust](https://rustup.rs) 1.89 or newer:
 
 ```sh
-cargo install --locked --features window --git https://github.com/makhmudov-otabek/music-visualizer
+cargo install --locked --git https://github.com/makhmudov-otabek/music-visualizer
 ```
 
-Leave out `--features window` for a much smaller program that only uses the terminal.
+Add `--no-default-features` for a much smaller program that only uses the terminal.
 
 | System | What it needs |
 |---|---|
@@ -48,18 +48,20 @@ music-visualizer --window   # in a window
 | `←` `→` | Change the picture |
 | `↑` `↓` | Change the colors |
 | `c` | Calm: move less and more slowly, without a beat |
+| `w` | Go from the terminal to a window, and back |
 | `d` | Show the delay between sound and picture |
 | `f` | Full screen (in a window) |
 | `q` | Quit |
 
 The terminal has bars, a wave, a circle, particles and a waterfall. The window has a
-halo and an aurora, drawn by the graphics card.
+halo, an aurora and a tunnel, drawn by the graphics card. Press `w` to get there.
 
-On Linux, the title of the song is above the picture, or in the title of the window. It
-comes from the player or browser through MPRIS, which nearly all of them support. The
-colors change with the cover, if the player keeps it as a file on your computer. Nothing
-is loaded from the internet, so players that only give a web address, such as Spotify,
-show the title without the colors. Without a cover, and on other systems, it starts with
+On Linux, the title of the song is above the picture, or at the bottom of the window,
+where the halo also has the cover in its middle. The title comes from the player or
+browser through MPRIS, which nearly all of them support. The colors change with the
+cover, if the player keeps it as a file on your computer. Nothing is loaded from the
+internet, so players that only give a web address, such as Spotify, show the title
+without the cover and its colors. Without a cover, and on other systems, it starts with
 the colors of your [Omarchy](https://omarchy.org) desktop, or with Neon.
 
 To try it without any music, run `music-visualizer --test-beat 120`.
@@ -141,8 +143,9 @@ everything down.
 ## Write your own shaders
 
 The pictures in the window are small programs for the graphics card. Copy
-[src/window](src/window), start with that folder and edit the `.wgsl` files. Changes
-show up as soon as you save, and mistakes are explained in the terminal.
+[src/window](src/window), start with that folder and edit the `.wgsl` files. Files you
+leave out stay as they are. Changes show up as soon as you save, and mistakes are
+explained in the terminal.
 
 ```sh
 music-visualizer --shaders my-shaders

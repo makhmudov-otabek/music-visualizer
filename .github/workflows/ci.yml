@@ -25,5 +25,5 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-      - run: cargo clippy --all-targets --features window --locked -- -D warnings
-      - run: cargo test --features window --locked
+      - run: cargo clippy --all-targets --no-default-features --locked -- -D warnings
+      - run: cargo test --no-default-features --locked

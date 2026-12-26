@@ -1,9 +1,11 @@
 //! Shows the music in a window of its own.
 
+mod caption;
+mod overlay;
 mod painter;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -14,61 +16,105 @@ use winit::{
     event::{ElementState, KeyEvent, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key, NamedKey},
+    platform::run_on_demand::EventLoopExtRunOnDemand,
     window::{Fullscreen, Window, WindowId},
 };
 
-use crate::player::{Player, REST, REST_CHECK, turn};
+use crate::{
+    End,
+    player::{Player, REST, REST_CHECK, turn},
+};
 pub use painter::VISUALS;
 use painter::{BARS, Painter, Shaders};
 
 /// How often the title is changed and the shaders are checked.
 const NOW_AND_THEN: Duration = Duration::from_millis(500);
 
-/// Returns when the window is closed. Starts with this visual. `shaders` is a folder to
-/// read them from.
-pub fn show(player: Player, visual: usize, shaders: Option<PathBuf>) -> Result<(), String> {
-    let texts = match &shaders {
-        Some(folder) => Shaders::read(folder)?,
-        None => Shaders::built_in(),
-    };
-    let events = EventLoop::new().map_err(|error| {
-        format!(
-            "Can't open a window without a desktop. It still works without --window.\n({error})"
-        )
-    })?;
-    let mut app = App {
-        player,
-        folder: shaders,
-        shaders: texts,
-        screen: None,
-        visual,
-        show_delay: false,
-        next: None,
-        checked: Instant::now(),
-        problem: None,
-    };
-    events
-        .run_app(&mut app)
-        .map_err(|error| error.to_string())?;
-    app.problem.map_or(Ok(()), Err)
+/// Opens windows, one after the other.
+pub struct Windows {
+    /// A program can have only one of them, so it is kept for the next window.
+    events: Option<EventLoop<()>>,
+    /// A folder to read the shaders from.
+    folder: Option<PathBuf>,
 }
 
-struct App {
-    player: Player,
-    folder: Option<PathBuf>,
+impl Windows {
+    pub fn new(folder: Option<PathBuf>) -> Self {
+        Self {
+            events: None,
+            folder,
+        }
+    }
+
+    /// Returns when the window is closed. If it was opened from the terminal, closing it
+    /// leads back there.
+    pub fn show(
+        &mut self,
+        player: &mut Player,
+        visual: &mut usize,
+        from_terminal: bool,
+    ) -> Result<End, String> {
+        let shaders = match &self.folder {
+            Some(folder) => Shaders::read(folder)?,
+            None => Shaders::built_in(),
+        };
+        let events = match &mut self.events {
+            Some(events) => events,
+            none => none.insert(EventLoop::new().map_err(|error| {
+                format!(
+                    "Can't open a window without a desktop. It still works without --window.\n({error})"
+                )
+            })?),
+        };
+        if from_terminal {
+            println!("The music is in the window. Press w there to come back.");
+        }
+        let mut app = App {
+            player,
+            folder: self.folder.as_deref(),
+            shaders,
+            screen: None,
+            visual,
+            show_delay: false,
+            next: None,
+            checked: Instant::now(),
+            closed: if from_terminal {
+                End::Switch
+            } else {
+                End::Quit
+            },
+            end: End::Quit,
+            rounds_left: None,
+            problem: None,
+        };
+        events
+            .run_app_on_demand(&mut app)
+            .map_err(|error| error.to_string())?;
+        app.problem.map_or(Ok(app.end), Err)
+    }
+}
+
+struct App<'a> {
+    player: &'a mut Player,
+    folder: Option<&'a Path>,
     shaders: Shaders,
     /// The window opens once the system is ready for it.
     screen: Option<Screen>,
-    visual: usize,
+    visual: &'a mut usize,
     show_delay: bool,
     /// When to draw again while nothing plays. Otherwise it is right away.
     next: Option<Instant>,
     checked: Instant,
+    /// What closing the window means, and what happened in the end.
+    closed: End,
+    end: End,
+    /// How many times to go through the events before leaving.
+    rounds_left: Option<u32>,
     /// Why the window was closed, if not by the user.
     problem: Option<String>,
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler for App<'_> {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.screen.is_some() {
             return;
@@ -78,26 +124,26 @@ impl ApplicationHandler for App {
                 screen.window.request_redraw();
                 self.screen = Some(screen);
             }
-            Err(problem) => self.fail(events, problem),
+            Err(problem) => self.fail(problem),
         }
     }
 
-    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::CloseRequested => self.finish(self.closed),
             WindowEvent::Resized(size) => {
                 if let Some(screen) = &mut self.screen {
                     screen.resize([size.width, size.height]);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                self.press(events, &event);
+                self.press(&event);
                 // Show what changed without a delay.
                 self.next = self.next.map(|_| Instant::now());
             }
             WindowEvent::RedrawRequested => {
                 if let Err(problem) = self.redraw() {
-                    self.fail(events, problem);
+                    self.fail(problem);
                 }
             }
             _ => {}
@@ -107,6 +153,14 @@ impl ApplicationHandler for App {
     /// Runs after all events. While resting, it comes back every few milliseconds.
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         let now = Instant::now();
+        // Some desktops hear about the end of a window only in the next round.
+        if let Some(rounds) = &mut self.rounds_left {
+            *rounds -= 1;
+            if *rounds == 0 {
+                events.exit();
+            }
+            return events.set_control_flow(ControlFlow::Poll);
+        }
         events.set_control_flow(match self.next {
             Some(next) if now < next && self.player.can_rest() => {
                 ControlFlow::WaitUntil(next.min(now + REST_CHECK))
@@ -123,10 +177,17 @@ impl ApplicationHandler for App {
     }
 }
 
-impl App {
-    fn fail(&mut self, events: &ActiveEventLoop, problem: String) {
+impl App<'_> {
+    /// Closes the window. `about_to_wait` does the rest.
+    fn finish(&mut self, end: End) {
+        self.end = end;
+        self.screen = None;
+        self.rounds_left = Some(2);
+    }
+
+    fn fail(&mut self, problem: String) {
         self.problem = Some(problem);
-        events.exit();
+        self.finish(End::Quit);
     }
 
     fn redraw(&mut self) -> Result<(), String> {
@@ -136,7 +197,7 @@ impl App {
         let start = Instant::now();
         if self.checked.elapsed() > NOW_AND_THEN {
             self.checked = Instant::now();
-            if let Some(folder) = &self.folder {
+            if let Some(folder) = self.folder {
                 // A file may be missing for a moment while an editor saves it.
                 if let Ok(shaders) = Shaders::read(folder)
                     && shaders != self.shaders
@@ -159,7 +220,7 @@ impl App {
             }
             title += &format!(
                 "{} · {} · {}",
-                scene.source, VISUALS[self.visual], scene.theme.name
+                scene.source, VISUALS[*self.visual], scene.theme.name
             );
             if let Some(tempo) = scene.beat.tempo {
                 title += &format!(" · {tempo:.0} BPM");
@@ -177,7 +238,7 @@ impl App {
                 ..Default::default()
             });
             let scene = self.player.listen(BARS);
-            screen.painter.paint(&scene, self.visual, &view);
+            screen.painter.paint(&scene, *self.visual, &view);
             screen.window.pre_present_notify();
             screen.painter.queue().present(frame);
             self.player.shown();
@@ -194,23 +255,24 @@ impl App {
         Ok(())
     }
 
-    fn press(&mut self, events: &ActiveEventLoop, event: &KeyEvent) {
+    fn press(&mut self, event: &KeyEvent) {
         if event.state != ElementState::Pressed {
             return;
         }
         match &event.logical_key {
-            Key::Named(NamedKey::ArrowLeft) => self.visual = turn(self.visual, -1, VISUALS.len()),
-            Key::Named(NamedKey::ArrowRight) => self.visual = turn(self.visual, 1, VISUALS.len()),
+            Key::Named(NamedKey::ArrowLeft) => *self.visual = turn(*self.visual, -1, VISUALS.len()),
+            Key::Named(NamedKey::ArrowRight) => *self.visual = turn(*self.visual, 1, VISUALS.len()),
             Key::Named(NamedKey::ArrowUp) => self.player.change_theme(-1),
             Key::Named(NamedKey::ArrowDown) => self.player.change_theme(1),
             Key::Named(NamedKey::Escape) => match &self.screen {
                 Some(screen) if screen.window.fullscreen().is_some() => screen.switch_fullscreen(),
-                _ => events.exit(),
+                _ => self.finish(self.closed),
             },
             _ if event.repeat => {}
             Key::Named(NamedKey::F11) => self.screen.iter().for_each(Screen::switch_fullscreen),
             Key::Character(key) => match key.as_str() {
-                "q" => events.exit(),
+                "q" => self.finish(End::Quit),
+                "w" => self.finish(End::Switch),
                 "c" => self.player.calm = !self.player.calm,
                 "d" => self.show_delay = !self.show_delay,
                 "f" => self.screen.iter().for_each(Screen::switch_fullscreen),

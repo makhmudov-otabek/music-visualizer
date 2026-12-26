@@ -35,8 +35,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev mesa-vulkan-drivers
       - run: rustup toolchain install stable --profile minimal --target "$TARGET"
       - run: rustup default stable
-      - run: cargo test --features window --locked
-      - run: cargo build --release --features window --locked --target "$TARGET"
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target "$TARGET"
       - name: Pack
         run: |
           name="music-visualizer-$TARGET"

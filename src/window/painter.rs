@@ -1,7 +1,8 @@
 //! Draws the music with the graphics card, into a window or into a picture.
 
-use std::{fs, path::Path};
+use std::{fs, io::ErrorKind, path::Path};
 
+use super::overlay::Overlay;
 use crate::visuals::{Scene, Wave};
 
 /// Bars for each of the two channels. The shaders know this number too.
@@ -9,12 +10,18 @@ pub const BARS: usize = 64;
 const WAVES: usize = 256;
 
 /// The shaders of the visuals, and their names.
-pub const VISUALS: [&str; 2] = ["Halo", "Aurora"];
-const FILES: [&str; 4] = ["halo.wgsl", "aurora.wgsl", "final.wgsl", "common.wgsl"];
+pub const VISUALS: [&str; 3] = ["Halo", "Aurora", "Tunnel"];
+const FILES: [&str; 5] = [
+    "halo.wgsl",
+    "aurora.wgsl",
+    "tunnel.wgsl",
+    "final.wgsl",
+    "common.wgsl",
+];
 
 /// The text of all shaders, in the order of `FILES`.
 #[derive(Clone, PartialEq)]
-pub struct Shaders([String; 4]);
+pub struct Shaders([String; 5]);
 
 impl Shaders {
     pub fn built_in() -> Self {
@@ -22,6 +29,7 @@ impl Shaders {
             [
                 include_str!("halo.wgsl"),
                 include_str!("aurora.wgsl"),
+                include_str!("tunnel.wgsl"),
                 include_str!("final.wgsl"),
                 include_str!("common.wgsl"),
             ]
@@ -29,14 +37,26 @@ impl Shaders {
         )
     }
 
+    /// Files that aren't in the folder are the built-in ones, because a newer version may
+    /// have more of them than the folder.
     pub fn read(folder: &Path) -> Result<Self, String> {
         let mut texts = Self::built_in();
+        let mut found = false;
         for (text, file) in texts.0.iter_mut().zip(FILES) {
             let path = folder.join(file);
-            *text = fs::read_to_string(&path)
-                .map_err(|error| format!("Can't read {}: {error}", path.display()))?;
+            match fs::read_to_string(&path) {
+                Ok(new) => (*text, found) = (new, true),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("Can't read {}: {error}", path.display())),
+            }
         }
-        Ok(texts)
+        if found {
+            Ok(texts)
+        } else {
+            let names = FILES.join(", ");
+            let folder = folder.display();
+            Err(format!("There is none of these files in {folder}: {names}"))
+        }
     }
 }
 
@@ -56,6 +76,12 @@ struct Music {
     colors: [[f32; 4]; 4],
     bars: [f32; 2 * BARS],
     waves: [f32; WAVES],
+    /// How far something that moves with the music has come.
+    travel: f32,
+    /// How visible the cover and the caption are.
+    cover: f32,
+    caption: f32,
+    unused: f32,
 }
 
 pub struct Painter {
@@ -67,8 +93,10 @@ pub struct Painter {
     group_layout: wgpu::BindGroupLayout,
     music: wgpu::Buffer,
     canvas: Canvas,
+    overlay: Overlay,
     wave: Wave,
     time: f32,
+    travel: f32,
     beat: u32,
     since_beat: f32,
 }
@@ -134,8 +162,11 @@ impl Painter {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let overlay = Overlay::new(&device, &queue);
+        let layouts = [&group_layout, &overlay.layout];
         Ok(Self {
-            pipelines: Pipelines::new(&device, &group_layout, target, shaders)?,
+            pipelines: Pipelines::new(&device, layouts, target, shaders)?,
+            overlay,
             canvas: Canvas::new(&device, &group_layout, &music, size),
             device,
             queue,
@@ -144,6 +175,7 @@ impl Painter {
             music,
             wave: Wave::default(),
             time: 0.0,
+            travel: 0.0,
             beat: 0,
             since_beat: f32::MAX,
         })
@@ -159,7 +191,12 @@ impl Painter {
 
     /// Uses other shaders from now on. If one has a mistake, nothing changes.
     pub fn change_shaders(&mut self, shaders: &Shaders) -> Result<(), String> {
-        self.pipelines = Pipelines::new(&self.device, &self.group_layout, self.target, shaders)?;
+        self.pipelines = Pipelines::new(
+            &self.device,
+            [&self.group_layout, &self.overlay.layout],
+            self.target,
+            shaders,
+        )?;
         Ok(())
     }
 
@@ -201,6 +238,7 @@ impl Painter {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.canvas.groups[look_at], &[]);
+            pass.set_bind_group(1, &self.overlay.group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([commands.finish()]);
@@ -222,17 +260,33 @@ impl Painter {
         }
         let mut waves = [0.0; WAVES];
         waves.copy_from_slice(self.wave.line(scene, WAVES));
+        let loudness = bars.iter().sum::<f32>() / bars.len() as f32;
+        let calm = f32::from(u8::from(scene.calm));
+        let speed = (0.35 + 2.2 * loudness + 1.6 * scene.beat.pulse) * (1.0 - 0.7 * calm);
+        // The panels in the tunnel are numbered, so it starts over after many of them.
+        self.travel = (self.travel + speed * passed) % 4096.0;
+        let [cover, caption] = self.overlay.update(
+            &self.device,
+            &self.queue,
+            scene.song,
+            self.canvas.size,
+            passed,
+        );
         Music {
             size: self.canvas.size.map(|side| side as f32),
             time: self.time,
             passed,
             pulse: scene.beat.pulse,
             since_beat: self.since_beat,
-            loudness: bars.iter().sum::<f32>() / bars.len() as f32,
-            calm: f32::from(u8::from(scene.calm)),
+            loudness,
+            calm,
             colors: scene.theme.as_light(),
             bars,
             waves,
+            travel: self.travel,
+            cover,
+            caption,
+            unused: 0.0,
         }
     }
 }
@@ -240,16 +294,16 @@ impl Painter {
 impl Pipelines {
     fn new(
         device: &wgpu::Device,
-        group_layout: &wgpu::BindGroupLayout,
+        layouts: [&wgpu::BindGroupLayout; 2],
         target: wgpu::TextureFormat,
         shaders: &Shaders,
     ) -> Result<Self, String> {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[Some(group_layout)],
+            bind_group_layouts: &layouts.map(Some),
             immediate_size: 0,
         });
-        let [halo, aurora, last, common] = &shaders.0;
+        let [halo, aurora, tunnel, last, common] = &shaders.0;
         let build = |file: &str, text: &str, target: wgpu::TextureFormat| {
             // Mistakes in shaders are found here, not when this program is built.
             let mistakes = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -288,8 +342,9 @@ impl Pipelines {
             visuals: vec![
                 build(FILES[0], halo, Canvas::FORMAT)?,
                 build(FILES[1], aurora, Canvas::FORMAT)?,
+                build(FILES[2], tunnel, Canvas::FORMAT)?,
             ],
-            last: build(FILES[2], last, target)?,
+            last: build(FILES[3], last, target)?,
         })
     }
 }
@@ -377,6 +432,7 @@ mod tests {
         beat::Beat,
         motion::Motion,
         signal::{Drums, SAMPLE_RATE},
+        song::{Cover, Song},
         theme::{self, Theme},
     };
 
@@ -459,6 +515,7 @@ mod tests {
         beat: Beat,
         theme: Theme,
         calm: bool,
+        song: Option<Song>,
     }
 
     impl Band {
@@ -473,6 +530,7 @@ mod tests {
                 // Built in, so the result doesn't depend on the desktop.
                 theme: theme::for_tests().swap_remove(0),
                 calm: false,
+                song: None,
             }
         }
 
@@ -484,7 +542,7 @@ mod tests {
             let passed = Duration::from_micros(16_667);
             Scene {
                 source: "Test",
-                song: None,
+                song: self.song.as_ref(),
                 motion: self.motion.update([&strengths, &strengths], silent, passed),
                 sound: [self.analyzer.recent(); 2],
                 beat: self.beat,
@@ -559,6 +617,49 @@ mod tests {
     }
 
     #[test]
+    fn the_halo_has_the_cover_in_its_middle() {
+        let Some(mut painter) = painter() else { return };
+        for theme in theme::for_tests() {
+            let mut band = Band::new(std::iter::repeat(0.0));
+            band.theme = theme;
+            let mut middle = |painter: &mut Painter, cover: Option<[u8; 3]>, frames| {
+                band.song = Some(Song {
+                    title: "Yor-yor".into(),
+                    artist: String::new(),
+                    cover: cover.map(Cover::plain),
+                });
+                // The same cover has to stay the same thing.
+                let pictures = (0..frames).map(|i| picture(painter, &band.scene(i), 0));
+                let last = pictures.last().unwrap();
+                let at = 4 * (SIZE[0] * (SIZE[1] / 2) + SIZE[0] / 2) as usize;
+                [last[at], last[at + 1], last[at + 2]]
+            };
+            let without = middle(&mut painter, None, 60);
+            // Dark colors must not get lost on a bright background either.
+            for color in [[200, 40, 60], [20, 60, 30]] {
+                let shown = middle(&mut painter, Some(color), 120);
+                let off = (0..3).map(|i| shown[i].abs_diff(color[i])).max();
+                assert!(off < Some(20), "{color:?} became {shown:?}");
+            }
+            let after = middle(&mut painter, None, 120);
+            let off = (0..3).map(|i| after[i].abs_diff(without[i])).max();
+            assert!(off < Some(20), "{without:?} became {after:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_may_have_only_some_shaders() {
+        let folder = std::env::temp_dir().join(format!("mv-shaders-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        assert!(Shaders::read(&folder).is_err());
+        fs::write(folder.join("halo.wgsl"), "mine").unwrap();
+        let shaders = Shaders::read(&folder).unwrap();
+        assert_eq!(shaders.0[0], "mine");
+        assert_eq!(shaders.0[1..], Shaders::built_in().0[1..]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn a_mistake_in_a_shader_is_explained_and_changes_nothing() {
         let Some(mut painter) = painter() else { return };
         let mut shaders = Shaders::built_in();
@@ -609,6 +710,14 @@ mod tests {
                     None => Band::new(Drums::new(120.0).map(|frame| frame[0])),
                 };
                 band.theme = theme;
+                band.song = std::env::var("COVER").ok().map(|path| Song {
+                    title: "Quyosh botishi".into(),
+                    artist: "Sinov guruhi".into(),
+                    #[cfg(target_os = "linux")]
+                    cover: crate::cover::read(&path),
+                    #[cfg(not(target_os = "linux"))]
+                    cover: Some(Cover::plain([path.len() as u8; 3])),
+                });
                 for i in 0..200 {
                     if i % 30 == 0 {
                         band.beat.count += 1;

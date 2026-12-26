@@ -46,6 +46,7 @@ Keys:
   up, down        Change the colors
   c               Calm: move less and more slowly, without a beat
   d               Show the delay between sound and picture
+  w               Go to a window of its own, and back to the terminal
   q               Quit
   f               Full screen (only in a window)
 
@@ -66,7 +67,21 @@ Usage: music-visualizer [options]
 
 /// The names of the visuals in a window. They are known in every version, so that the
 /// same settings file works everywhere.
-const WINDOW_VISUALS: [&str; 2] = ["Halo", "Aurora"];
+const WINDOW_VISUALS: [&str; 3] = ["Halo", "Aurora", "Tunnel"];
+
+/// Why the pictures in the terminal or in the window ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Quit,
+    /// Go on in the other one.
+    Switch,
+}
+
+/// The visual that is shown in each place.
+struct Chosen {
+    terminal: usize,
+    window: usize,
+}
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -168,16 +183,48 @@ fn start(options: Options) -> Result<(), String> {
         Source::TestTone => play(TestTone::default(), "Test tone"),
         Source::TestBeat(tempo) => play(Drums::new(tempo), "Test beat"),
     };
-    let player = Player::new(news, songs, &config);
-    if window {
-        return show_window(player, &config, options.shaders);
+    let mut player = Player::new(news, songs, &config);
+    let names: Vec<&str> = visuals::all(None).iter().map(|v| v.name()).collect();
+    let style = |names| config::find(names, config.style.as_ref()?);
+    let mut chosen = Chosen {
+        terminal: style(&names).unwrap_or(0),
+        window: style(&WINDOW_VISUALS).unwrap_or(0),
+    };
+    let mut windows = Windows::new(options.shaders);
+
+    let mut in_window = window;
+    let mut problem = None;
+    loop {
+        let end = if in_window {
+            match windows.show(&mut player, &mut chosen.window, !window) {
+                Ok(end) => end,
+                Err(problem) if window => return Err(problem),
+                // It was only a try. Go on in the terminal.
+                Err(text) => {
+                    problem = Some(text);
+                    End::Switch
+                }
+            }
+        } else {
+            // `init` switches to a full-screen view and also restores the terminal on a
+            // panic.
+            let mut terminal = ratatui::init();
+            let end = run(
+                &mut terminal,
+                &mut player,
+                &config,
+                &mut chosen.terminal,
+                problem.take(),
+            );
+            // Restore before returning, so an error is printed to a normal terminal.
+            ratatui::restore();
+            end?
+        };
+        match end {
+            End::Quit => return Ok(()),
+            End::Switch => in_window = !in_window,
+        }
     }
-    // `init` switches to a full-screen view and also restores the terminal on a panic.
-    let mut terminal = ratatui::init();
-    let result = run(&mut terminal, player, &config);
-    // Restore before returning, so an error is printed to a normal terminal.
-    ratatui::restore();
-    result
 }
 
 fn load_config(path: Option<PathBuf>) -> Result<Config, String> {
@@ -224,34 +271,43 @@ fn play(mut sound: impl Iterator<Item = Frame> + Send + 'static, name: &str) -> 
 }
 
 #[cfg(feature = "window")]
-fn show_window(player: Player, config: &Config, shaders: Option<PathBuf>) -> Result<(), String> {
-    let style = config.style.as_ref();
-    let visual = style.and_then(|name| config::find(&WINDOW_VISUALS, name));
-    window::show(player, visual.unwrap_or(0), shaders)
-}
+use window::Windows;
+
+/// Stands in for the real one in the small version.
+#[cfg(not(feature = "window"))]
+struct Windows;
 
 #[cfg(not(feature = "window"))]
-fn show_window(_: Player, _: &Config, _: Option<PathBuf>) -> Result<(), String> {
-    Err("This version was built without a window. \
-        Build it with: cargo build --release --features window"
-        .into())
+impl Windows {
+    fn new(_: Option<PathBuf>) -> Self {
+        Self
+    }
+
+    fn show(&mut self, _: &mut Player, _: &mut usize, _: bool) -> Result<End, String> {
+        Err("This version was built without a window (--no-default-features).".into())
+    }
 }
 
-/// The main loop in the terminal, once for each picture.
-fn run(terminal: &mut DefaultTerminal, mut player: Player, config: &Config) -> Result<(), String> {
+/// The main loop in the terminal, once for each picture. A `problem` is shown for a while.
+fn run(
+    terminal: &mut DefaultTerminal,
+    player: &mut Player,
+    config: &Config,
+    visual: &mut usize,
+    problem: Option<String>,
+) -> Result<End, String> {
+    const PROBLEM_STAYS: Duration = Duration::from_secs(8);
     let failed = |error: io::Error| error.to_string();
     let every = Duration::from_secs(1) / config.frame_rate;
     let mut visuals = visuals::all(config.bars);
-    let names: Vec<&str> = visuals.iter().map(|visual| visual.name()).collect();
-    let style = config.style.as_ref();
-    // The style may be one for the window.
-    let mut visual = style
-        .and_then(|name| config::find(&names, name))
-        .unwrap_or(0);
+    let opened = Instant::now();
     let mut show_delay = false;
     loop {
         let start = Instant::now();
-        let visual_now = visuals[visual].as_mut();
+        let visual_now = visuals[*visual].as_mut();
+        let problem = problem
+            .as_deref()
+            .filter(|_| opened.elapsed() < PROBLEM_STAYS);
         let [_, area, _] = ui::areas(
             terminal.size().map_err(failed)?.into(),
             player.song().is_some(),
@@ -259,7 +315,7 @@ fn run(terminal: &mut DefaultTerminal, mut player: Player, config: &Config) -> R
         let shown_delay = show_delay.then_some(player.delay());
         let scene = player.listen(visual_now.bars_per_side(area));
         terminal
-            .draw(|frame| ui::draw(frame, visual_now, &scene, shown_delay))
+            .draw(|frame| ui::draw(frame, visual_now, &scene, shown_delay, problem))
             .map_err(failed)?;
         player.shown();
 
@@ -269,10 +325,11 @@ fn run(terminal: &mut DefaultTerminal, mut player: Player, config: &Config) -> R
             key = wait_for_key(soon).map_err(failed)?;
         }
         match key {
-            Some(Key::Quit) => return Ok(()),
+            Some(Key::Quit) => return Ok(End::Quit),
+            Some(Key::Window) => return Ok(End::Switch),
             Some(Key::Delay) => show_delay = !show_delay,
             Some(Key::Calm) => player.calm = !player.calm,
-            Some(Key::Visual(step)) => visual = turn(visual, step, visuals.len()),
+            Some(Key::Visual(step)) => *visual = turn(*visual, step, visuals.len()),
             Some(Key::Theme(step)) => player.change_theme(step),
             None => {}
         }
@@ -281,6 +338,7 @@ fn run(terminal: &mut DefaultTerminal, mut player: Player, config: &Config) -> R
 
 enum Key {
     Quit,
+    Window,
     Delay,
     Calm,
     /// Go this many visuals or themes further.
@@ -300,6 +358,7 @@ fn wait_for_key(next_frame: Instant) -> io::Result<Option<Key>> {
             match key.code {
                 _ if ctrl_c => return Ok(Some(Key::Quit)),
                 KeyCode::Char('q') => return Ok(Some(Key::Quit)),
+                KeyCode::Char('w') if cfg!(feature = "window") => return Ok(Some(Key::Window)),
                 KeyCode::Char('c') => return Ok(Some(Key::Calm)),
                 KeyCode::Char('d') => return Ok(Some(Key::Delay)),
                 KeyCode::Left => return Ok(Some(Key::Visual(-1))),

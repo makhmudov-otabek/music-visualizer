@@ -43,8 +43,14 @@ fn picture(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     let angle = 0.12 * music.passed * (1.0 - 0.7 * music.calm);
     let turned = mat2x2f(cos(angle), sin(angle), -sin(angle), cos(angle)) * point * zoom;
     let start = (turned * short + music.size) / 2.0 / music.size;
-    let old = textureSampleLevel(before, smooth_sampler, start, 0.0).rgb;
-    let trail = old * fade(0.05) * smoothstep(ring * 0.9, ring + 0.1, far);
+    let old = textureSampleLevel(before, smooth_sampler, start, 0.0);
+    let trail = old.rgb * old.a * fade(0.05) * smoothstep(ring * 0.9, ring + 0.1, far);
 
-    return vec4f(max(light, trail), 1.0);
+    // The cover turns slowly inside the ring, like a record.
+    let size = ring * 0.95;
+    let turn = music.time * 0.12;
+    let spot = mat2x2f(cos(turn), -sin(turn), sin(turn), cos(turn)) * point / size;
+    let cover_color = textureSampleLevel(song_cover, smooth_sampler, spot / 2.0 + 0.5, 0.0).rgb;
+    let part = music.cover * (1.0 - smoothstep(size - 3.0 / short, size + 1.0 / short, far));
+    return vec4f(mix(max(light, trail), cover_color, part), 1.0 - part);
 }

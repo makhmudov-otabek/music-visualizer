@@ -23,9 +23,14 @@ pub fn areas(screen: Rect, song: bool) -> [Rect; 3] {
     .areas(screen)
 }
 
-/// `delay` is shown when it is given.
-pub fn draw(frame: &mut Frame, visual: &mut dyn Visual, scene: &Scene, delay: Option<Duration>) {
-    let tempo = scene.beat.tempo;
+/// `delay` is shown when it is given. A `problem` takes the place of the help.
+pub fn draw(
+    frame: &mut Frame,
+    visual: &mut dyn Visual,
+    scene: &Scene,
+    delay: Option<Duration>,
+    problem: Option<&str>,
+) {
     let [song_area, visual_area, help_area] = areas(frame.area(), scene.song.is_some());
     if let Some(song) = scene.song {
         let style = Style::new().fg(scene.theme.color(1.0, 1.0)).bold();
@@ -33,11 +38,20 @@ pub fn draw(frame: &mut Frame, visual: &mut dyn Visual, scene: &Scene, delay: Op
         frame.render_widget(line.centered(), song_area);
     }
     visual.draw(scene, visual_area, frame.buffer_mut());
+    if let Some(problem) = problem {
+        // It may have more lines, but there is place for one.
+        let line = problem.lines().next().unwrap_or_default();
+        let line = cut(line, help_area.width.into());
+        return frame.render_widget(Line::from(line).centered(), help_area);
+    }
+    let source = scene.beat.tempo.map_or(scene.source.to_string(), |tempo| {
+        format!("{} · {tempo:.0} BPM", scene.source)
+    });
     let help = help(
         visual.name(),
         scene.theme.name,
-        scene.source,
-        tempo,
+        &source,
+        cfg!(feature = "window"),
         scene.calm,
         delay,
         help_area.width,
@@ -75,20 +89,19 @@ fn help(
     visual: &str,
     theme: &str,
     source: &str,
-    tempo: Option<f32>,
+    window: bool,
     calm: bool,
     delay: Option<Duration>,
     width: u16,
 ) -> String {
-    let source = tempo.map_or(source.to_string(), |tempo| {
-        format!("{source} · {tempo:.0} BPM")
-    });
     let calm = if calm { "calm on" } else { "calm" };
     let delay = delay.map_or(String::new(), |delay| {
         format!(" ({} ms)", delay.as_millis())
     });
-    let keys = format!("←→ {visual} · ↑↓ {theme} · c {calm} · d delay{delay} · q quit");
-    [format!("{source} · {keys}"), keys]
+    let window = if window { " · w window" } else { "" };
+    let keys = format!("←→ {visual} · ↑↓ {theme}{window} · c {calm} · d delay{delay} · q quit");
+    let few = format!("←→ {visual}{window} · q quit");
+    [format!("{source} · {keys}"), keys, few]
         .into_iter()
         .find(|help| help.chars().count() <= usize::from(width))
         .unwrap_or_else(|| format!("←→ {visual} · q quit"))
@@ -120,16 +133,25 @@ mod tests {
     fn help_gets_shorter_in_a_narrow_window() {
         let help = |width| {
             let delay = Some(Duration::from_millis(31));
-            help("Bars", "Neon", "Headset", Some(127.8), false, delay, width)
+            help(
+                "Bars",
+                "Neon",
+                "Headset · 128 BPM",
+                true,
+                false,
+                delay,
+                width,
+            )
         };
         assert_eq!(
             help(90),
-            "Headset · 128 BPM · ←→ Bars · ↑↓ Neon · c calm · d delay (31 ms) · q quit"
+            "Headset · 128 BPM · ←→ Bars · ↑↓ Neon · w window · c calm · d delay (31 ms) · q quit"
         );
         assert_eq!(
-            help(60),
-            "←→ Bars · ↑↓ Neon · c calm · d delay (31 ms) · q quit"
+            help(70),
+            "←→ Bars · ↑↓ Neon · w window · c calm · d delay (31 ms) · q quit"
         );
+        assert_eq!(help(30), "←→ Bars · w window · q quit");
         assert_eq!(help(20), "←→ Bars · q quit");
     }
 }

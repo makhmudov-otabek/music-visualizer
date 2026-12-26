@@ -156,7 +156,8 @@ impl Player {
 
     /// Starts to change the cover's theme to the colors of the current song.
     fn fade_to_cover(&mut self) {
-        let cover = self.song.as_ref().and_then(|song| song.cover);
+        let cover = self.song.as_ref().and_then(|song| song.cover.as_ref());
+        let cover = cover.map(|cover| cover.colors);
         let to = self.themes[1].with_cover(cover);
         if to != self.fade.1 {
             self.fade = (self.themes[0].clone(), to, 0.0);
@@ -414,7 +415,7 @@ mod tests {
         let song = Song {
             title: "Yor".into(),
             artist: String::new(),
-            cover: Some([[255, 30, 30]; 3]),
+            cover: Some(crate::song::Cover::plain([255, 30, 30])),
         };
         sender.send(Some(song.clone())).unwrap();
         assert!((red(&mut player, 0) - own).abs() < 5);
