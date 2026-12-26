@@ -9,6 +9,7 @@ mod follow;
 mod motion;
 #[cfg(target_os = "linux")]
 mod mpris;
+mod phone;
 mod player;
 mod signal;
 mod song;
@@ -60,6 +61,7 @@ Usage: music-visualizer [options]
   --window        Use a window of its own, drawn by the graphics card
   --shaders DIR   The same, with the shaders in this folder. A change to them is shown
                   right away
+  --phone         Show the music on a phone in the same network. Scan the code with it
   --terminal      Use the terminal, even if the settings say otherwise
   --test-tone     Use a made-up sound (silent) instead of an audio output
   --test-beat BPM Use made-up drums (silent) with this tempo
@@ -99,6 +101,8 @@ struct Options {
     /// A folder to use instead of the built-in shaders.
     shaders: Option<PathBuf>,
     calm: bool,
+    /// Show it on a phone and nowhere else.
+    phone: bool,
 }
 
 /// Where the sound comes from.
@@ -150,6 +154,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             "--list" => return Ok(Command::List),
             "--config" => options.config = Some(value("a file")?.into()),
             "--reduced-motion" => options.calm = true,
+            "--phone" => options.phone = true,
             "--window" => options.window = Some(true),
             "--terminal" => options.window = Some(false),
             "--shaders" => {
@@ -184,6 +189,12 @@ fn start(options: Options) -> Result<(), String> {
         Source::TestBeat(tempo) => play(Drums::new(tempo), "Test beat"),
     };
     let mut player = Player::new(news, songs, &config);
+    if options.phone {
+        let mut terminal = ratatui::init();
+        let result = phone::show(&mut terminal, &mut player);
+        ratatui::restore();
+        return result;
+    }
     let names: Vec<&str> = visuals::all(None).iter().map(|v| v.name()).collect();
     let style = |names| config::find(names, config.style.as_ref()?);
     let mut chosen = Chosen {
@@ -408,6 +419,13 @@ mod tests {
             show(Options {
                 window: Some(true),
                 shaders: Some("mine".into()),
+                ..Options::default()
+            })
+        );
+        assert_eq!(
+            parse(&["--phone"]),
+            show(Options {
+                phone: true,
                 ..Options::default()
             })
         );

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Music Visualizer</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #song, #state {
+    position: fixed; left: 0; right: 0; text-align: center; color: #fff;
+    font: 1rem system-ui, sans-serif; padding: 0 1rem; pointer-events: none;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    text-shadow: 0 0 .4rem #000;
+  }
+  #song { top: calc(env(safe-area-inset-top) + .8rem); }
+  #song b { display: block; font-size: 1.2rem; overflow: hidden; text-overflow: ellipsis; }
+  #state { top: 45%; }
+</style>
+<canvas></canvas>
+<div id="song"><b></b><span></span></div>
+<div id="state">Connecting…</div>
+<script>
+"use strict";
+const canvas = document.querySelector("canvas"), paint = canvas.getContext("2d");
+const title = document.querySelector("#song b"), artist = document.querySelector("#song span");
+const state = document.querySelector("#state");
+let music = null;
+
+function connect() {
+  const socket = new WebSocket(`ws://${location.host}${location.pathname}/music`);
+  socket.binaryType = "arraybuffer";
+  socket.onmessage = ({ data }) => {
+    const bytes = new Uint8Array(data);
+    if (bytes[0] === 1) {
+      music = read(bytes);
+      // The computer sends more only to those who keep up.
+      socket.send(new Uint8Array(0));
+      state.textContent = "";
+    } else if (bytes[0] === 2) {
+      const [name, by] = new TextDecoder().decode(bytes.subarray(1)).split("\n");
+      title.textContent = name;
+      artist.textContent = by || "";
+    }
+  };
+  socket.onclose = () => {
+    music = null;
+    state.textContent = "Waiting for the computer…";
+    setTimeout(connect, 1000);
+  };
+}
+
+// The same order as in src/phone/mod.rs.
+function read(bytes) {
+  const colors = [0, 1, 2, 3].map(i => Array.from(bytes.subarray(4 + 3 * i, 7 + 3 * i)));
+  const view = new DataView(bytes.buffer), bars = [];
+  for (let at = 16; at < bytes.length; at += 2) bars.push(view.getUint16(at, true) / 65535);
+  return { pulse: bytes[1] / 255, calm: bytes[2], beat: bytes[3], colors, bars };
+}
+
+const mix = (from, to, part) => from.map((value, i) => value + (to[i] - value) * part);
+
+// The color of a note from 0, the lowest, to 1, in front of the background.
+function color(note, light) {
+  const [low, middle, high, background] = music.colors;
+  const at = Math.min(Math.max(note, 0), 1) * 2;
+  const hue = at < 1 ? mix(low, middle, at) : mix(middle, high, at - 1);
+  return `rgb(${mix(background, hue, Math.min(light, 1)).map(Math.round)})`;
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  const scale = Math.min(devicePixelRatio, 2);
+  const width = Math.round(innerWidth * scale), height = Math.round(innerHeight * scale);
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  if (!music) return paint.clearRect(0, 0, width, height);
+  paint.fillStyle = `rgb(${music.colors[3]})`;
+  paint.fillRect(0, 0, width, height);
+  // An upright phone has place for fewer bars, so some share one.
+  const count = music.bars.length, together = width < height ? 4 : 2;
+  const step = width / (count / together);
+  for (let i = 0; i < count; i += together) {
+    const strength = Math.max(...music.bars.slice(i, i + together));
+    const note = Math.abs((i + together / 2) / count - 0.5) * 2;
+    const tall = Math.max(strength * height * 0.8 * (0.95 + 0.05 * music.pulse), step * 0.1);
+    const x = (i / together + 0.12) * step;
+    const fill = paint.createLinearGradient(0, height, 0, height - tall);
+    fill.addColorStop(0, color(note + 0.15 * music.pulse, 0.45 + 0.1 * music.pulse));
+    fill.addColorStop(1, color(note + 0.15 * music.pulse, 0.55 + 0.45 * strength));
+    paint.fillStyle = fill;
+    paint.fillRect(x, height - tall, step * 0.76, tall);
+  }
+}
+
+connect();
+draw();
+</script>
+</html>

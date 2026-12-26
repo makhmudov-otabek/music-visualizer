@@ -127,6 +127,33 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 **You'll learn:** D-Bus, reading pictures, how eyes see colors
 
+## Milestone 8: A phone as the second screen (v0.3.0)
+
+The computer listens to the music and sends the bars, beats and colors over the home
+network. The phone draws them in its browser, so nothing has to be installed on it.
+
+Step 1: the connection
+
+- [x] `--phone` shows a code to scan, with a secret that nobody can guess
+- [x] A small server that skips pictures instead of falling behind
+- [x] Bars and the song's title on the phone
+- [x] Show how far away the phone is, and try it on a real one
+
+Step 2: the pictures
+
+- [ ] Halo, aurora and tunnel on the phone, from the same shaders
+- [ ] The cover inside the halo
+
+Step 3: comfort
+
+- [ ] Swipe to change the picture, tap for full screen
+- [ ] Keep the phone's screen on
+- [ ] Connect again after a break
+
+**Done when:** a phone next to the computer dances to its music.
+
+**You'll learn:** networks, WebSockets, shaders in a browser
+
 ## Planned structure
 
 ```text
@@ -148,6 +175,7 @@ src/
   follow.rs    keeps listening when outputs come and go
   player.rs    takes in the sound for the terminal and the window
   window/      the GPU window and its shaders
+  phone/       the server for phones and its page
 ```
 
 Start with fewer files and split them up as they grow.
@@ -167,4 +195,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 7: the song.
+Milestone 8, step 2: the pictures on the phone.

@@ -66,6 +66,24 @@ the colors of your [Omarchy](https://omarchy.org) desktop, or with Neon.
 
 To try it without any music, run `music-visualizer --test-beat 120`.
 
+## On a phone
+
+```sh
+music-visualizer --phone
+```
+
+Scan the code in the terminal with a phone or tablet in the same network, and it becomes a
+second screen for the music on your computer. Nothing has to be installed on it, and
+several can join.
+
+If the page doesn't open, a firewall on your computer may block port 8765. The program
+shows what to do. Networks for guests often keep devices apart, and then it can't work.
+
+Only the height of the bars, the beat, the colors and the title are sent, not the sound.
+They aren't encrypted, so use it in networks you trust. The address has a secret part that
+is new each time. The program answers nobody who doesn't know it, and only while it runs
+with `--phone`.
+
 ## Settings
 
 The first run creates a settings file that explains itself. `music-visualizer --help`
