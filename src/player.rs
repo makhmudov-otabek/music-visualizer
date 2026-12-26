@@ -17,6 +17,7 @@ use crate::{
     capture::Frame,
     config::{Config, find},
     motion::Motion,
+    song::Song,
     theme::{self, Theme},
     visuals::Scene,
 };
@@ -25,6 +26,8 @@ use crate::{
 const SILENT_AFTER: Duration = Duration::from_millis(100);
 /// Sound that never gets louder than this counts as silence (-66 decibels).
 const SILENCE: f32 = 0.0005;
+/// How long the colors take to change to those of the next song.
+const FADE: Duration = Duration::from_millis(1500);
 
 /// Tells the player where its sound comes from.
 pub enum News {
@@ -48,6 +51,11 @@ pub struct Player {
     motion: Motion,
     themes: Vec<Theme>,
     theme: usize,
+    /// Nothing if songs aren't followed. Otherwise the first theme is the cover's.
+    songs: Option<Receiver<Option<Song>>>,
+    song: Option<Song>,
+    /// What the cover's theme changes from and to, and how much of `FADE` is over.
+    fade: (Theme, Theme, f32),
     /// Room for new sound.
     frames: Vec<Frame>,
     last_frame: Instant,
@@ -60,10 +68,19 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(news: Receiver<News>, config: &Config) -> Self {
+    /// `songs` tells which song is playing.
+    pub fn new(
+        news: Receiver<News>,
+        songs: Option<Receiver<Option<Song>>>,
+        config: &Config,
+    ) -> Self {
         const USUAL_RATE: u32 = 48_000;
         let now = Instant::now();
-        let themes = theme::all();
+        let mut themes = theme::all();
+        let cover = themes[0].with_cover(None);
+        if songs.is_some() {
+            themes.insert(0, cover.clone());
+        }
         let names: Vec<&str> = themes.iter().map(|theme| theme.name).collect();
         let theme = config.colors.as_ref().and_then(|name| find(&names, name));
         Self {
@@ -74,6 +91,9 @@ impl Player {
             // The wanted one may be from a desktop that isn't there.
             theme: theme.unwrap_or(0),
             themes,
+            songs,
+            song: None,
+            fade: (cover.clone(), cover, 1.0),
             frames: vec![[0.0; 2]; USUAL_RATE as usize],
             last_frame: now,
             last_sound: now,
@@ -109,12 +129,41 @@ impl Player {
         }
     }
 
+    /// The song that is playing, if it is known.
+    pub fn song(&self) -> Option<&Song> {
+        self.song.as_ref()
+    }
+
+    /// Takes the song and its colors from the players.
+    fn read_songs(&mut self, passed: Duration) {
+        let Some(songs) = &self.songs else {
+            return;
+        };
+        if let Some(song) = songs.try_iter().last() {
+            self.song = song;
+            self.fade_to_cover();
+        }
+        let (from, to, over) = &mut self.fade;
+        *over = (*over + passed.as_secs_f32() / FADE.as_secs_f32()).min(1.0);
+        self.themes[0] = from.toward(to, *over);
+    }
+
+    /// Starts to change the cover's theme to the colors of the current song.
+    fn fade_to_cover(&mut self) {
+        let cover = self.song.as_ref().and_then(|song| song.cover);
+        let to = self.themes[1].with_cover(cover);
+        if to != self.fade.1 {
+            self.fade = (self.themes[0].clone(), to, 0.0);
+        }
+    }
+
     /// Takes in new sound and analyzes it. `bars` is the number for each channel.
     pub fn listen(&mut self, bars: usize) -> Scene<'_> {
         self.read_news();
         let now = Instant::now();
         let passed = now - self.last_frame;
         self.last_frame = now;
+        self.read_songs(passed);
 
         let mut new: &[Frame] = &[];
         if let Some(reader) = &mut self.reader {
@@ -149,6 +198,7 @@ impl Player {
         self.motion.set_calm(self.calm);
         Scene {
             source: &self.source,
+            song: self.song.as_ref(),
             motion: self.motion.update([&left, &right], silent, passed),
             sound: self.channels.each_ref().map(Analyzer::recent),
             beat,
@@ -173,7 +223,14 @@ impl Player {
     /// Goes this many themes further.
     pub fn change_theme(&mut self, step: isize) {
         // The desktop may have changed its colors in the meantime.
-        self.themes = theme::all();
+        let mut themes = theme::all();
+        if self.songs.is_some() {
+            themes.insert(0, self.themes[0].clone());
+        }
+        self.themes = themes;
+        if self.songs.is_some() {
+            self.fade_to_cover();
+        }
         self.theme = turn(self.theme, step, self.themes.len());
     }
 }
@@ -267,7 +324,7 @@ mod tests {
     #[test]
     fn changes_to_another_output_while_running() {
         let (news, receiver) = mpsc::channel();
-        let mut player = Player::new(receiver, &Config::default());
+        let mut player = Player::new(receiver, None, &Config::default());
         assert_eq!(player.listen(4).source, "");
         for (rate, name) in [(48_000, "Speakers"), (44_100, "Headset")] {
             let (mut writer, reader) = sound_queue(rate);
@@ -286,6 +343,44 @@ mod tests {
         news.send(News::Waiting("Headset".into())).unwrap();
         assert_eq!(player.listen(4).source, "Waiting for Headset");
         assert!(player.reader.is_none());
+    }
+
+    #[test]
+    fn the_colors_change_slowly_to_those_of_the_song() {
+        let (_news, news) = mpsc::channel();
+        let (sender, songs) = mpsc::channel();
+        let mut player = Player::new(news, Some(songs), &Config::default());
+        let red = |player: &mut Player, milliseconds| {
+            player.last_frame -= Duration::from_millis(milliseconds);
+            let scene = player.listen(4);
+            assert_eq!(scene.theme.name, theme::COVER);
+            match scene.theme.color(0.0, 1.0) {
+                ratatui::style::Color::Rgb(red, _, _) => i32::from(red),
+                other => panic!("{other:?}"),
+            }
+        };
+        let own = red(&mut player, 0);
+        let song = Song {
+            title: "Yor".into(),
+            artist: String::new(),
+            cover: Some([[255, 30, 30]; 3]),
+        };
+        sender.send(Some(song.clone())).unwrap();
+        assert!((red(&mut player, 0) - own).abs() < 5);
+        assert_eq!(player.song(), Some(&song));
+        let half = red(&mut player, 750);
+        let whole = red(&mut player, 1_000);
+        assert!(own + 30 < half && half + 30 < whole, "{own} {half} {whole}");
+        // Other themes don't care.
+        player.change_theme(1);
+        assert_ne!(player.listen(4).theme.name, theme::COVER);
+        player.change_theme(-1);
+        assert!((red(&mut player, 0) - whole).abs() < 5);
+        // Nothing plays anymore.
+        sender.send(None).unwrap();
+        red(&mut player, 0);
+        assert!((red(&mut player, 2_000) - own).abs() < 5);
+        assert_eq!(player.song(), None);
     }
 
     /// Hears a sudden tone the way it arrives from a device, and returns after how

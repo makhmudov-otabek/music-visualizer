@@ -8,6 +8,8 @@ window of its own.
 - **Nothing to set up.** It listens to the system's own sound, so it works with every
   player and browser.
 - **It fits every song.** Quiet and loud music both fill the screen.
+- **It knows the song.** On Linux, it shows the title and takes on the colors of the
+  cover.
 - **It feels the beat**, finds the tempo and moves with it.
 - **It keeps listening** when you plug in headphones.
 - **Your sound stays private.** It is never recorded and never leaves your computer.
@@ -51,8 +53,14 @@ music-visualizer --window   # in a window
 | `q` | Quit |
 
 The terminal has bars, a wave, a circle, particles and a waterfall. The window has a
-halo and an aurora, drawn by the graphics card. On [Omarchy](https://omarchy.org), it
-starts with the colors of your desktop.
+halo and an aurora, drawn by the graphics card.
+
+On Linux, the title of the song is above the picture, or in the title of the window. It
+comes from the player or browser through MPRIS, which nearly all of them support. The
+colors change with the cover, if the player keeps it as a file on your computer. Nothing
+is loaded from the internet, so players that only give a web address, such as Spotify,
+show the title without the colors. Without a cover, and on other systems, it starts with
+the colors of your [Omarchy](https://omarchy.org) desktop, or with Neon.
 
 To try it without any music, run `music-visualizer --test-beat 120`.
 
@@ -68,7 +76,7 @@ sensitivity = 1.2
 ```
 
 You can also choose the number of bars, the frame rate, a fixed audio output and
-whether to open a window.
+whether to open a window. `song = false` stops asking the players for the song.
 
 ## Performance
 

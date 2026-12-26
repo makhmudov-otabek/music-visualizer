@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use ratatui::style::Color;
 
-type Rgb = [u8; 3];
+use crate::color::{Lab, Rgb};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
@@ -16,6 +16,43 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// The colors of a cover, changed as much as needed to stand out from this theme's
+    /// background. Without a cover, the theme keeps its own colors.
+    pub fn with_cover(&self, cover: Option<[Rgb; 3]>) -> Self {
+        let theme = Self {
+            name: COVER,
+            ..self.clone()
+        };
+        let Some(cover) = cover else {
+            return theme;
+        };
+        let mut colors = cover.map(Lab::from_rgb);
+        // High notes stand out the most.
+        let light = if Lab::from_rgb(self.background).light < 0.6 {
+            colors.sort_by(|a, b| a.light.total_cmp(&b.light));
+            [(0.58, 0.72), (0.66, 0.82), (0.74, 0.9)]
+        } else {
+            colors.sort_by(|a, b| b.light.total_cmp(&a.light));
+            [(0.45, 0.6), (0.38, 0.52), (0.3, 0.45)]
+        };
+        for (color, (least, most)) in colors.iter_mut().zip(light) {
+            *color = color.with_light(color.light.clamp(least, most));
+        }
+        Self {
+            notes: colors.map(Lab::to_rgb),
+            ..theme
+        }
+    }
+
+    /// Something between this theme and another one. `part` goes from 0 to 1.
+    pub fn toward(&self, other: &Self, part: f32) -> Self {
+        Self {
+            name: other.name,
+            notes: std::array::from_fn(|i| mix(self.notes[i], other.notes[i], part)),
+            background: mix(self.background, other.background, part),
+        }
+    }
+
     /// The color of a note from 0, the lowest, to 1. `light` goes from 0, invisible,
     /// to 1.
     pub fn color(&self, note: f32, light: f32) -> Color {
@@ -49,8 +86,11 @@ fn mix(from: Rgb, to: Rgb, part: f32) -> Rgb {
     })
 }
 
-/// The names of all themes. `all` may leave out the first one.
-pub const NAMES: [&str; 4] = ["Omarchy", "Neon", "Fire", "Ocean"];
+/// The theme with the colors of the current cover. The player makes it.
+pub const COVER: &str = "Cover";
+
+/// The names of all themes. `all` leaves out the first one, and maybe the second.
+pub const NAMES: [&str; 5] = [COVER, "Omarchy", "Neon", "Fire", "Ocean"];
 
 /// The themes to choose from. On Omarchy, the colors of the desktop come first.
 pub fn all() -> Vec<Theme> {
@@ -79,6 +119,11 @@ pub fn for_tests() -> Vec<Theme> {
         notes: [[30, 90, 230], [130, 50, 180], [200, 30, 40]],
         background: [255; 3],
     });
+    // The biggest differences that a cover can have.
+    for (name, background) in [("Gray cover", 0), ("Gray cover on white", 3)] {
+        let gray = themes[background].with_cover(Some([[0; 3], [128; 3], [255; 3]]));
+        themes.push(Theme { name, ..gray });
+    }
     themes
 }
 
@@ -135,6 +180,28 @@ mod tests {
     fn the_names_are_right() {
         let names: Vec<&str> = all().iter().map(|theme| theme.name).collect();
         assert!(NAMES.ends_with(&names) && names.len() >= 3);
+    }
+
+    #[test]
+    fn cover_colors_stand_out_from_the_background() {
+        for background in [[0; 3], [40; 3], [255; 3]] {
+            let theme = Theme {
+                name: "Test",
+                notes: [[1, 2, 3]; 3],
+                background,
+            };
+            assert_eq!(theme.with_cover(None).notes, theme.notes);
+            let behind = Lab::from_rgb(background).light;
+            for cover in [
+                [[0; 3]; 3],
+                [[255; 3]; 3],
+                [[9, 0, 0], [90, 60, 0], [255, 250, 0]],
+            ] {
+                let notes = theme.with_cover(Some(cover)).notes;
+                let contrast = notes.map(|note| (Lab::from_rgb(note).light - behind).abs());
+                assert!(contrast[0] > 0.3 && contrast.is_sorted(), "{notes:?}");
+            }
+        }
     }
 
     #[test]

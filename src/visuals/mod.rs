@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
-use crate::{beat::Beat, motion::Motion, theme::Theme};
+use crate::{beat::Beat, motion::Motion, song::Song, theme::Theme};
 
 #[cfg(feature = "window")]
 pub use wave::Wave;
@@ -20,6 +20,8 @@ pub use wave::Wave;
 pub struct Scene<'a> {
     /// The name of the audio output.
     pub source: &'a str,
+    /// The song that is playing, if it is known.
+    pub song: Option<&'a Song>,
     pub motion: &'a Motion,
     /// The latest samples of the left and the right channel, oldest first.
     pub sound: [&'a [f32]; 2],
@@ -107,6 +109,7 @@ mod testing {
             self.motion.set_calm(self.calm);
             let scene = Scene {
                 source: "Test",
+                song: None,
                 motion: self.motion.update([&strengths, &strengths], silent, FRAME),
                 sound: [&self.sound; 2],
                 beat: self.beat,

@@ -106,11 +106,23 @@ Each milestone ends with something you can run. Finish one before starting the n
 - [x] Choose the audio device and handle headphones being plugged in or out
 - [x] README with a recording, and the MIT license
 - [x] Automatic tests and lint checks on Linux, Windows and macOS
-- [ ] Release files for all three systems
+- [x] Release files for all three systems
 
 **Done when:** someone else can install it, play a song and see it move.
 
 **You'll learn:** recovering from errors, packaging a program with system libraries
+
+## Milestone 7: The song (v0.2.0)
+
+- [x] Ask the players for the current song (Linux, MPRIS)
+- [x] Show its title and artist
+- [x] A theme with the colors of the cover that fades from song to song
+- [ ] Draw less often when nothing plays, to save power
+- [ ] `--help` works when only a part of it is read (`--help | head`)
+
+**Done when:** every song looks different without touching a key.
+
+**You'll learn:** D-Bus, reading pictures, how eyes see colors
 
 ## Planned structure
 
@@ -124,7 +136,11 @@ src/
   beat.rs      beats and tempo
   ui.rs        the screen and the help line
   visuals/     one file for each style
-  theme.rs     colors
+  theme.rs     the colors to choose from
+  color.rs     colors the way eyes see them
+  song.rs      the song that is playing
+  mpris.rs     asks the players for it (Linux)
+  cover.rs     finds the colors of a cover (Linux)
   config.rs    the settings file
   follow.rs    keeps listening when outputs come and go
   player.rs    takes in the sound for the terminal and the window
@@ -141,11 +157,11 @@ Start with fewer files and split them up as they grow.
 
 ## Later ideas
 
-- Show the current song and its cover
+- Show the song on Windows and macOS too, and the cover itself
 - Visuals written by users as small scripts
 - Terminal Garden plants that dance to the music
 - Use it as a live desktop wallpaper
 
 ## Next step
 
-Milestone 6: share it.
+Milestone 7: the song.

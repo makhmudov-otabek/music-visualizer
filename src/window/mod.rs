@@ -124,7 +124,14 @@ impl App {
             }
             let delay = self.show_delay.then(|| self.player.delay());
             let scene = self.player.listen(BARS);
-            let mut title = format!(
+            let mut title = String::new();
+            if let Some(song) = scene.song {
+                title += &format!("{} · ", song.title);
+                if !song.artist.is_empty() {
+                    title += &format!("{} · ", song.artist);
+                }
+            }
+            title += &format!(
                 "{} · {} · {}",
                 scene.source, VISUALS[self.visual], scene.theme.name
             );

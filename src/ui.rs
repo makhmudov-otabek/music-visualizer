@@ -5,21 +5,33 @@ use std::time::Duration;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::Stylize,
-    text::Line,
+    style::{Style, Stylize},
+    text::{Line, Span},
 };
 
 use crate::visuals::{Scene, Visual};
 
-/// The area for the visual and the one for the help.
-pub fn areas(screen: Rect) -> [Rect; 2] {
-    Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(screen)
+/// The areas for the song, the visual and the help. In a low window, the visual gets the
+/// place of the song.
+pub fn areas(screen: Rect, song: bool) -> [Rect; 3] {
+    let song = u16::from(song && screen.height >= 8);
+    Layout::vertical([
+        Constraint::Length(song),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+    ])
+    .areas(screen)
 }
 
 /// `delay` is shown when it is given.
 pub fn draw(frame: &mut Frame, visual: &mut dyn Visual, scene: &Scene, delay: Option<Duration>) {
     let tempo = scene.beat.tempo;
-    let [visual_area, help_area] = areas(frame.area());
+    let [song_area, visual_area, help_area] = areas(frame.area(), scene.song.is_some());
+    if let Some(song) = scene.song {
+        let style = Style::new().fg(scene.theme.color(1.0, 1.0)).bold();
+        let line = song_line(&song.title, &song.artist, style, song_area.width.into());
+        frame.render_widget(line.centered(), song_area);
+    }
     visual.draw(scene, visual_area, frame.buffer_mut());
     let help = help(
         visual.name(),
@@ -31,6 +43,31 @@ pub fn draw(frame: &mut Frame, visual: &mut dyn Visual, scene: &Scene, delay: Op
         help_area.width,
     );
     frame.render_widget(Line::from(help).centered().dim(), help_area);
+}
+
+/// The title in this style and the artist, cut off if they are too long.
+fn song_line(title: &str, artist: &str, style: Style, width: usize) -> Line<'static> {
+    let title = Span::styled(cut(title, width), style);
+    let left = width.saturating_sub(title.width() + 3);
+    // A few letters of a name say nothing.
+    if artist.is_empty() || left < 8 {
+        return Line::from(title);
+    }
+    let artist = format!(" · {}", cut(artist, left));
+    Line::from(vec![title, Span::raw(artist)])
+}
+
+/// Some letters are two columns wide.
+fn cut(text: &str, width: usize) -> String {
+    if Span::raw(text).width() <= width {
+        return text.to_string();
+    }
+    let mut short = text.to_string();
+    while !short.is_empty() && Span::raw(short.as_str()).width() >= width {
+        short.pop();
+    }
+    short.truncate(short.trim_end().len());
+    short + "…"
 }
 
 /// As much help as fits into the width.
@@ -60,6 +97,24 @@ fn help(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_song_is_cut_off() {
+        let line = |title, artist, width| {
+            let line = song_line(title, artist, Style::new(), width);
+            assert!(line.width() <= width);
+            line.to_string()
+        };
+        assert_eq!(line("Yor-yor", "Ona", 40), "Yor-yor · Ona");
+        assert_eq!(line("Yor-yor", "", 40), "Yor-yor");
+        assert_eq!(
+            line("Yor-yor", "Yulduz Usmonova", 20),
+            "Yor-yor · Yulduz Us…"
+        );
+        assert_eq!(line("Yor-yor", "Yulduz Usmonova", 15), "Yor-yor");
+        assert_eq!(line("Yor-yor aytinglar", "Ona", 10), "Yor-yor a…");
+        assert_eq!(line("残酷な天使のテーゼ", "", 10), "残酷な天…");
+    }
 
     #[test]
     fn help_gets_shorter_in_a_narrow_window() {

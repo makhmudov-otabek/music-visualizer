@@ -1,11 +1,17 @@
 mod analysis;
 mod beat;
 mod capture;
+mod color;
 mod config;
+#[cfg(target_os = "linux")]
+mod cover;
 mod follow;
 mod motion;
+#[cfg(target_os = "linux")]
+mod mpris;
 mod player;
 mod signal;
+mod song;
 mod theme;
 mod ui;
 mod visuals;
@@ -145,13 +151,16 @@ fn start(options: Options) -> Result<(), String> {
     let mut config = load_config(options.config)?;
     config.reduced_motion |= options.calm;
     let window = options.window.unwrap_or(config.window);
+    // A made-up sound isn't the song that a player plays.
+    let made_up = matches!(options.source, Source::TestTone | Source::TestBeat(_));
+    let songs = (config.song && !made_up).then(song::follow).flatten();
     let news = match options.source {
         Source::Output => follow::follow(config.device.clone())?,
         Source::Device(name) => follow::follow(Some(name))?,
         Source::TestTone => play(TestTone::default(), "Test tone"),
         Source::TestBeat(tempo) => play(Drums::new(tempo), "Test beat"),
     };
-    let player = Player::new(news, &config);
+    let player = Player::new(news, songs, &config);
     if window {
         return show_window(player, &config, options.shaders);
     }
@@ -234,7 +243,10 @@ fn run(terminal: &mut DefaultTerminal, mut player: Player, config: &Config) -> R
     loop {
         let next_frame = Instant::now() + every;
         let visual_now = visuals[visual].as_mut();
-        let [area, _] = ui::areas(terminal.size().map_err(failed)?.into());
+        let [_, area, _] = ui::areas(
+            terminal.size().map_err(failed)?.into(),
+            player.song().is_some(),
+        );
         let shown_delay = show_delay.then_some(player.delay());
         let scene = player.listen(visual_now.bars_per_side(area));
         terminal

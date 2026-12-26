@@ -16,7 +16,8 @@ const TEMPLATE: &str = "\
 # In a window: Halo or Aurora
 # style = 'Bars'
 
-# Colors: Omarchy (the colors of the desktop, only there), Neon, Fire or Ocean
+# Colors: Cover (of the song, only on Linux), Omarchy (of the desktop, only there),
+# Neon, Fire or Ocean
 # colors = 'Neon'
 
 # The number of bars in the Bars style. Without it, there are as many as fit.
@@ -30,6 +31,9 @@ const TEMPLATE: &str = "\
 
 # Move less and more slowly, without a beat.
 # reduced_motion = true
+
+# Don't ask the music players which song they play.
+# song = false
 
 # Open a window instead of using the terminal.
 # window = true
@@ -48,6 +52,7 @@ pub struct Config {
     pub sensitivity: f32,
     pub frame_rate: u32,
     pub reduced_motion: bool,
+    pub song: bool,
     pub window: bool,
     pub device: Option<String>,
 }
@@ -61,6 +66,7 @@ impl Default for Config {
             sensitivity: 1.0,
             frame_rate: 60,
             reduced_motion: false,
+            song: true,
             window: false,
             device: None,
         }
@@ -161,10 +167,10 @@ mod tests {
     fn the_template_is_right() {
         let lines = TEMPLATE.lines().filter_map(|line| line.strip_prefix("# "));
         let settings: Vec<&str> = lines.filter(|line| line.contains(" = ")).collect();
-        assert_eq!(settings.len(), 8);
+        assert_eq!(settings.len(), 9);
         let config = parse(&settings.join("\n")).unwrap();
         assert_eq!(config.bars, Some(32));
-        assert!(config.window && config.reduced_motion);
+        assert!(config.window && config.reduced_motion && !config.song);
         assert_eq!(parse(TEMPLATE), Ok(Config::default()));
     }
 
