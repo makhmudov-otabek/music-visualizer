@@ -14,11 +14,19 @@ const TRANSLATED: [(&str, &str); 4] = [
     ("final", include_str!("glsl/final.frag")),
 ];
 
-/// The page with the shaders in it.
+/// Thirty seconds of black and silence, which keep the screen of the phone on. From
+/// `ffmpeg -f lavfi -i color=black:s=32x32:r=1 -f lavfi -i anullsrc=r=8000:cl=mono -t 30
+/// -c:v libx264 -profile:v baseline -pix_fmt yuv420p -c:a aac -b:a 8k -movflags +faststart
+/// -map_metadata -1 awake.mp4`, then `base64 -w0`.
+const AWAKE: &str = include_str!("awake.txt");
+
+/// The page with the shaders and the video in it.
 pub fn page() -> String {
     let shaders = TRANSLATED
         .map(|(name, text)| format!("<script type=\"x-shader\" id=\"{name}\">{text}</script>\n"));
-    include_str!("page.html").replace("<!-- shaders -->\n", &shaders.concat())
+    include_str!("page.html")
+        .replace("<!-- shaders -->", &shaders.concat())
+        .replace("<!-- awake -->", AWAKE.trim())
 }
 
 #[cfg(test)]
@@ -98,9 +106,10 @@ fn picture(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     }
 
     #[test]
-    fn the_page_has_all_shaders() {
-        let page = page();
-        assert!(!page.contains("<!-- shaders -->"));
+    fn the_page_is_complete() {
+        // Git on Windows may end the lines with two characters.
+        let page = page().replace('\r', "");
+        assert!(!page.contains("<!-- shaders") && !page.contains("<!-- awake"));
         for (name, _) in TRANSLATED {
             // The version has to be the very first thing in a shader.
             assert!(page.contains(&format!("id=\"{name}\">#version 300 es\n")));

@@ -76,6 +76,12 @@ Scan the code in the terminal with a phone or tablet in the same network, and it
 second screen for the music on your computer. Nothing has to be installed on it, and
 several can join. `←` and `→` on the computer switch between Halo, Aurora, Tunnel and Bars.
 
+On the phone, swipe to pick another picture for this phone only, and tap for full screen.
+An iPhone has that only for pages on the Home Screen: in Safari, choose Share, then Add to
+Home Screen, and open it from there. After the first touch, the screen stays on while the music
+comes. After a break, the phone connects again by itself, also when the
+program is started again. It needs a new code only if the computer's own address changed.
+
 The phone draws the pictures itself, with the same shaders as the window. If it is too slow
 for that, it draws them with fewer pixels. A browser without WebGL 2 shows Bars.
 
@@ -84,8 +90,9 @@ shows what to do. Networks for guests often keep devices apart, and then it can'
 
 What is sent: the height of the bars, the shape of the wave, the beat, the colors, and the
 title and the cover of the song. The sound itself stays on the computer. Nothing is
-encrypted, so use it in networks you trust. The address has a secret part that
-is new each time. The program answers nobody who doesn't know it, and only while it runs
+encrypted, so use it in networks you trust. The address has a secret part, which
+stays the same so that phones find the computer again. Press `n` for a new one if somebody
+knows it who shouldn't. The program answers nobody who doesn't know it, and only while it runs
 with `--phone`.
 
 ## Settings

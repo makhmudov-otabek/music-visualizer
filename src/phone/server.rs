@@ -36,12 +36,12 @@ const ABOUT: usize = 2;
 
 pub struct Server {
     pub address: SocketAddr,
-    secret: String,
     shared: Arc<Shared>,
 }
 
 #[derive(Default)]
 struct Shared {
+    secret: Mutex<Arc<str>>,
     newest: Mutex<Newest>,
     arrived: Condvar,
     connections: AtomicUsize,
@@ -59,16 +59,15 @@ struct Newest {
 
 impl Server {
     /// Listens on this address of the computer and on no other.
-    pub fn start(ip: Ipv4Addr) -> Result<Self, String> {
+    pub fn start(ip: Ipv4Addr, secret: String) -> Result<Self, String> {
         let listener = TcpListener::bind((ip, PORT))
             .or_else(|_| TcpListener::bind((ip, 0)))
             .map_err(|error| format!("Can't wait for a phone at {ip}: {error}"))?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;
-        let secret = secret()?;
         let shared = Arc::<Shared>::default();
+        *shared.secret() = secret.into();
         let server = Self {
             address,
-            secret: secret.clone(),
             shared: shared.clone(),
         };
         thread::spawn(move || {
@@ -82,10 +81,9 @@ impl Server {
                 if shared.connections.load(Ordering::Relaxed) > MOST {
                     continue;
                 }
-                let secret = secret.clone();
                 thread::spawn(move || {
                     // Whatever goes wrong here, the phone will try again.
-                    let _ = answer(stream, &secret, &connection.shared);
+                    let _ = answer(stream, &connection.shared);
                 });
             }
         });
@@ -94,7 +92,12 @@ impl Server {
 
     /// What to open on the phone.
     pub fn link(&self) -> String {
-        format!("http://{}/{}", self.address, self.secret)
+        format!("http://{}/{}", self.address, self.shared.secret())
+    }
+
+    /// Phones that only know the old one are sent away.
+    pub fn change_secret(&self, secret: String) {
+        *self.shared.secret() = secret.into();
     }
 
     pub fn phones(&self) -> usize {
@@ -122,6 +125,10 @@ impl Server {
 }
 
 impl Shared {
+    fn secret(&self) -> std::sync::MutexGuard<'_, Arc<str>> {
+        self.secret.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Newest> {
         self.newest.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -161,15 +168,6 @@ impl Drop for Counted {
     }
 }
 
-/// 80 random bits in letters that are easy to type.
-fn secret() -> Result<String, String> {
-    const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|error| format!("No random numbers: {error}"))?;
-    let letters = bytes.map(|byte| char::from(LETTERS[usize::from(byte % 32)]));
-    Ok(letters.iter().collect())
-}
-
 /// Takes the same time however much of it is right, so that nobody can guess it letter by
 /// letter.
 fn same(a: &str, b: &str) -> bool {
@@ -180,7 +178,7 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && different == 0
 }
 
-fn answer(mut stream: TcpStream, secret: &str, shared: &Arc<Shared>) -> io::Result<()> {
+fn answer(mut stream: TcpStream, shared: &Arc<Shared>) -> io::Result<()> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     // Small messages must not wait for more to come.
@@ -194,7 +192,8 @@ fn answer(mut stream: TcpStream, secret: &str, shared: &Arc<Shared>) -> io::Resu
         Some(asked) => (asked, true),
         None => (asked, false),
     };
-    if method != Some("GET") || !same(asked, secret) {
+    let secret = shared.secret().clone();
+    if method != Some("GET") || !same(asked, &secret) {
         return respond(&mut stream, "404 Not Found", "Nothing here.");
     }
     if !music {
@@ -213,7 +212,7 @@ fn answer(mut stream: TcpStream, secret: &str, shared: &Arc<Shared>) -> io::Resu
         Sec-WebSocket-Accept: {}\r\n\r\n",
         derive_accept_key(key.as_bytes())
     )?;
-    play(stream, shared).map_err(io::Error::other)
+    play(stream, shared, &secret).map_err(io::Error::other)
 }
 
 /// Everything up to the first empty line.
@@ -245,13 +244,17 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) -> io::Result<()> {
         Content-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
         Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\
         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; \
-        style-src 'unsafe-inline'; connect-src ws:; frame-ancestors 'none'\r\n\r\n{body}",
+        style-src 'unsafe-inline'; connect-src 'self' ws:; media-src data:; frame-ancestors 'none'\r\n\r\n{body}",
         body.len()
     )
 }
 
 /// Sends music until the phone is gone.
-fn play(stream: TcpStream, shared: &Arc<Shared>) -> Result<(), tungstenite::Error> {
+fn play(
+    stream: TcpStream,
+    shared: &Arc<Shared>,
+    secret: &Arc<str>,
+) -> Result<(), tungstenite::Error> {
     let _phone = Counted::new(shared, |shared| &shared.phones);
     let (heard, answers) = mpsc::channel();
     let ears = stream.try_clone()?;
@@ -269,7 +272,7 @@ fn play(stream: TcpStream, shared: &Arc<Shared>) -> Result<(), tungstenite::Erro
         }
     });
     let end = stream.try_clone()?;
-    let result = send_all(stream, shared, &answers);
+    let result = send_all(stream, shared, secret, &answers);
     // The other thread waits for answers no longer.
     let _ = end.shutdown(Shutdown::Both);
     result
@@ -278,6 +281,7 @@ fn play(stream: TcpStream, shared: &Arc<Shared>) -> Result<(), tungstenite::Erro
 fn send_all(
     stream: TcpStream,
     shared: &Shared,
+    secret: &Arc<str>,
     answers: &Receiver<Instant>,
 ) -> Result<(), tungstenite::Error> {
     let gone = || io::Error::from(io::ErrorKind::TimedOut);
@@ -303,6 +307,9 @@ fn send_all(
             }
         }
         let newest = shared.after(number)?;
+        if !Arc::ptr_eq(secret, &shared.secret()) {
+            return Ok(());
+        }
         number = newest.number;
         for (told, about) in told.iter_mut().zip(newest.about) {
             let known = told.as_ref().is_some_and(|told| Arc::ptr_eq(told, &about));
@@ -320,6 +327,8 @@ fn send_all(
 mod tests {
     use super::*;
 
+    const SECRET: &str = "abcdefghijkmnpqr";
+
     fn ask(server: &Server, path: &str) -> String {
         let mut stream = TcpStream::connect(server.address).unwrap();
         write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
@@ -330,10 +339,8 @@ mod tests {
 
     #[test]
     fn only_the_right_address_gets_an_answer() {
-        let server = Server::start(Ipv4Addr::LOCALHOST).unwrap();
-        let secret = server.secret.clone();
-        assert_eq!(secret.len(), 16);
-        assert_ne!(secret, super::secret().unwrap());
+        let server = Server::start(Ipv4Addr::LOCALHOST, SECRET.into()).unwrap();
+        let secret = SECRET;
         assert!(ask(&server, &format!("/{secret}")).ends_with(&page()));
         let short = &secret[..15];
         for wrong in [
@@ -346,11 +353,14 @@ mod tests {
             assert!(answer.starts_with("HTTP/1.1 404") && !answer.contains("<html"));
         }
         assert!(ask(&server, &format!("/{secret}/music")).starts_with("HTTP/1.1 400"));
+        server.change_secret("rqpnmkjihgfedcba".into());
+        assert!(ask(&server, &format!("/{secret}")).starts_with("HTTP/1.1 404"));
+        assert!(ask(&server, "/rqpnmkjihgfedcba").ends_with(&page()));
     }
 
     #[test]
     fn a_phone_gets_the_song_and_the_newest_music() {
-        let server = Server::start(Ipv4Addr::LOCALHOST).unwrap();
+        let server = Server::start(Ipv4Addr::LOCALHOST, SECRET.into()).unwrap();
         server.tell([vec![2, 7], vec![3, 8]]);
         server.send(vec![1, 1]);
         let stream = TcpStream::connect(server.address).unwrap();
@@ -373,7 +383,12 @@ mod tests {
         assert_eq!(phone.read().unwrap().into_data().to_vec(), [1, 49]);
         assert!(server.delay() > Duration::ZERO);
 
-        drop(phone);
+        // A new secret ends the connection.
+        server.change_secret("rqpnmkjihgfedcba".into());
+        server.send(vec![1, 50]);
+        phone.send(Message::binary(vec![])).unwrap();
+        phone.send(Message::binary(vec![])).unwrap();
+        while phone.read().is_ok() {}
         for number in 0..200 {
             server.send(vec![1, number]);
             thread::sleep(Duration::from_millis(5));

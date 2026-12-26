@@ -50,6 +50,7 @@ Keys:
   w               Go to a window of its own, and back to the terminal
   q               Quit
   f               Full screen (only in a window)
+  n               A new address, so that old ones stop working (only with --phone)
 
 Usage: music-visualizer [options]
 
@@ -339,11 +340,11 @@ fn run(
         match key {
             Some(Key::Quit) => return Ok(End::Quit),
             Some(Key::Window) => return Ok(End::Switch),
+            Some(Key::New) | None => {}
             Some(Key::Delay) => show_delay = !show_delay,
             Some(Key::Calm) => player.calm = !player.calm,
             Some(Key::Visual(step)) => *visual = turn(*visual, step, visuals.len()),
             Some(Key::Theme(step)) => player.change_theme(step),
-            None => {}
         }
     }
 }
@@ -353,6 +354,8 @@ enum Key {
     Window,
     Delay,
     Calm,
+    /// A new address for phones.
+    New,
     /// Go this many visuals or themes further.
     Visual(isize),
     Theme(isize),
@@ -372,6 +375,7 @@ fn wait_for_key(next_frame: Instant) -> io::Result<Option<Key>> {
                 KeyCode::Char('q') => return Ok(Some(Key::Quit)),
                 KeyCode::Char('w') if cfg!(feature = "window") => return Ok(Some(Key::Window)),
                 KeyCode::Char('c') => return Ok(Some(Key::Calm)),
+                KeyCode::Char('n') => return Ok(Some(Key::New)),
                 KeyCode::Char('d') => return Ok(Some(Key::Delay)),
                 KeyCode::Left => return Ok(Some(Key::Visual(-1))),
                 KeyCode::Right => return Ok(Some(Key::Visual(1))),

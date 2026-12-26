@@ -146,9 +146,9 @@ Step 2: the pictures
 
 Step 3: comfort
 
-- [ ] Swipe to change the picture, tap for full screen
-- [ ] Keep the phone's screen on
-- [ ] Connect again after a break
+- [x] Swipe to change the picture, tap for full screen
+- [x] Keep the phone's screen on
+- [x] Connect again after a break
 
 **Done when:** a phone next to the computer dances to its music.
 
@@ -195,4 +195,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 8, step 3: comfort on the phone.
+Release v0.3.0.

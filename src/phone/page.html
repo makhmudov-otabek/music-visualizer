@@ -2,14 +2,21 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- iPhones have full screen only for pages on the Home Screen. -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Music">
 <title>Music Visualizer</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  html { touch-action: none; user-select: none; -webkit-user-select: none; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
-  #song, #state {
+  #song, #state, #hint {
     position: fixed; left: 0; right: 0; text-align: center; color: #fff;
     font: 1rem system-ui, sans-serif; padding: 0 1rem; pointer-events: none;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    box-sizing: border-box;
     text-shadow: 0 0 .4rem #000;
   }
   #song { bottom: calc(env(safe-area-inset-bottom) + .8rem); }
@@ -17,10 +24,14 @@
   .bars #song { top: calc(env(safe-area-inset-top) + .8rem); bottom: auto; }
   #song b { display: block; font-size: 1.2rem; overflow: hidden; text-overflow: ellipsis; }
   #state { top: 45%; }
+  #hint { bottom: calc(env(safe-area-inset-bottom) + 5rem); opacity: 0; transition: opacity .5s; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; }
 </style>
+<video playsinline preload="auto" src="data:video/mp4;base64,<!-- awake -->"></video>
 <canvas id="bars"></canvas>
 <canvas id="shaders" hidden></canvas>
 <div id="song"><b></b><span></span></div>
+<div id="hint"></div>
 <div id="state">Connecting…</div>
 <!-- shaders -->
 <script>
@@ -33,16 +44,33 @@ let music = null;
 // The cover that is wanted, the one that is shown, and how visible that is.
 let wanted = null, shown = null, visible = 0;
 
+// The computer has a picture for everybody. A swipe picks another one for this phone,
+// until the computer changes its own.
+let chosen = null, common = null;
+
+let socket = null, heard = 0;
+
 function connect() {
-  const socket = new WebSocket(`ws://${location.host}${location.pathname}/music`);
-  socket.binaryType = "arraybuffer";
-  socket.onmessage = ({ data }) => {
+  const mine = new WebSocket(`ws://${location.host}${location.pathname}/music`);
+  socket = mine;
+  heard = performance.now();
+  mine.binaryType = "arraybuffer";
+  mine.onmessage = ({ data }) => {
+    if (mine !== socket) return;
+    heard = performance.now();
     const bytes = new Uint8Array(data);
     if (bytes[0] === 1) {
       music = read(bytes);
+      if (common !== music.picture) {
+        // The first one after a break is no change.
+        if (common !== null) chosen = null;
+        common = music.picture;
+      }
+      music.picture = chosen ?? common;
       // The computer sends more only to those who keep up.
-      socket.send(new Uint8Array(0));
+      mine.send(new Uint8Array(0));
       state.textContent = "";
+      welcome();
     } else if (bytes[0] === 2) {
       const [name, by] = new TextDecoder().decode(bytes.subarray(1)).split("\n");
       title.textContent = name;
@@ -51,12 +79,124 @@ function connect() {
       follow(bytes.subarray(1));
     }
   };
-  socket.onclose = () => {
-    music = null;
-    state.textContent = "Waiting for the computer…";
-    setTimeout(connect, 1000);
-  };
+  mine.onclose = () => lost(mine);
 }
+
+async function lost(mine) {
+  if (mine !== socket) return;
+  socket = null;
+  mine.close();
+  music = null;
+  setTimeout(connect, 1000);
+  if (!state.textContent) state.textContent = "Waiting for the computer…";
+  try {
+    const answer = await fetch(location.pathname, { cache: "no-store" });
+    // Somebody is there, but with another secret.
+    if (answer.status === 404 && !music) {
+      state.textContent = "This address is an old one. Scan the new code.";
+    }
+  } catch {
+    // Nobody is there yet.
+  }
+}
+
+// If the Wi-Fi is gone, nobody says so. It just gets quiet.
+setInterval(() => {
+  const quiet = performance.now() - heard;
+  if (socket && quiet > (music ? 3000 : 6000)) lost(socket);
+  // Without music, the phone may go to sleep after a while.
+  if (quiet > 60000) awake.pause();
+  else if (music) stayOn();
+}, 500);
+
+// Browsers let only encrypted pages keep the screen on, but every page with a video that
+// plays. This one is black, silent, and behind the picture.
+const awake = document.querySelector("video");
+let touched = false;
+function stayOn() {
+  if (!touched || !awake.paused || document.hidden) return;
+  // Safari only counts videos with sound. Others would stop the music of other apps.
+  awake.muted = !("GestureEvent" in window);
+  awake.play().catch(() => {});
+}
+// Safari doesn't count videos that loop either.
+awake.addEventListener("timeupdate", () => {
+  if (awake.currentTime > 20) awake.currentTime = 0;
+});
+document.addEventListener("visibilitychange", stayOn);
+
+const hint = document.querySelector("#hint");
+let hiding = 0;
+function say(text, seconds) {
+  hint.textContent = text;
+  hint.style.opacity = 1;
+  clearTimeout(hiding);
+  hiding = setTimeout(() => hint.style.opacity = 0, seconds * 1000);
+}
+
+let welcomed = false;
+function welcome() {
+  if (welcomed) return;
+  welcomed = true;
+  const full = canFill && !alone ? "Tap for full screen" : "Tap to keep the screen on";
+  say(`${full} · swipe for another picture`, 6);
+}
+
+const page = document.documentElement;
+// Older ones of Safari have their own names for it, and iPhones may have none at all.
+const fill = page.requestFullscreen || page.webkitRequestFullscreen;
+// Opened from the Home Screen, where nothing else is around it.
+const alone = navigator.standalone === true;
+const iphone = "standalone" in navigator;
+const canFill = Boolean(fill && (document.fullscreenEnabled ?? document.webkitFullscreenEnabled));
+
+async function tap() {
+  if (alone) return;
+  if (!canFill && iphone) return say("For full screen: Share, then Add to Home Screen", 5);
+  if (!canFill) return say("This browser has no full screen", 2);
+  try {
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    } else {
+      await fill.call(page, { navigationUI: "hide" });
+    }
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function swipe(step) {
+  if (!music) return;
+  const at = PICTURES.indexOf(music.picture) + step;
+  chosen = PICTURES[(at + PICTURES.length) % PICTURES.length];
+  music.picture = chosen;
+  say(chosen[0].toUpperCase() + chosen.slice(1), 1.5);
+}
+
+let down = null, swiped = false;
+addEventListener("pointerdown", event => {
+  // A second finger makes it something else.
+  down = event.isPrimary ? [event.clientX, event.clientY] : null;
+  swiped = false;
+});
+addEventListener("pointerup", event => {
+  if (!down || !event.isPrimary) return;
+  const [x, y] = [event.clientX - down[0], event.clientY - down[1]];
+  down = null;
+  // With a mouse, a click follows.
+  swiped = Math.hypot(x, y) > 10;
+  if (Math.abs(x) > 40 && Math.abs(x) > 1.5 * Math.abs(y)) swipe(x < 0 ? 1 : -1);
+});
+// These are the events after which every browser lets a page play and fill the screen.
+for (const kind of ["touchend", "click"]) {
+  addEventListener(kind, () => {
+    touched = true;
+    if (music) stayOn();
+  });
+}
+addEventListener("click", () => {
+  if (!swiped) tap();
+});
 
 // Reads a cover. One that comes later wins, even if it is ready first.
 let covers = 0;

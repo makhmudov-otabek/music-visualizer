@@ -1,5 +1,6 @@
 //! Shows the music on a phone in the same network. The terminal shows the code to scan.
 
+mod secret;
 mod server;
 mod shaders;
 
@@ -39,9 +40,10 @@ pub fn show(
     mut picture: usize,
 ) -> Result<(), String> {
     let network = Network::find()?;
-    let server = Server::start(network.ip)?;
-    let link = server.link();
-    let code = code(&link)?;
+    let path = secret::default_path();
+    let server = Server::start(network.ip, secret::load(path.as_deref())?)?;
+    let mut link = server.link();
+    let mut code = draw_code(&link)?;
     let mut alone_since = Instant::now();
     let mut drawn: Option<Instant> = None;
     let mut wave = Wave::default();
@@ -92,6 +94,11 @@ pub fn show(
             Some(Key::Quit) => return Ok(()),
             Some(Key::Calm) => player.calm = !player.calm,
             Some(Key::Visual(step)) => picture = turn(picture, step, PICTURES.len()),
+            Some(Key::New) => {
+                server.change_secret(secret::renew(path.as_deref())?);
+                link = server.link();
+                code = draw_code(&link)?;
+            }
             Some(Key::Theme(step)) => player.change_theme(step),
             _ => {}
         }
@@ -132,14 +139,14 @@ fn draw(
     frame.render_widget(Text::from(help).centered().yellow(), help_area);
     let calm = if scene.calm { "calm on" } else { "calm" };
     let keys = format!(
-        "←→ {} · ↑↓ {} · c {calm} · q quit",
+        "←→ {} · ↑↓ {} · c {calm} · n new address · q quit",
         PICTURES[picture], scene.theme.name
     );
     frame.render_widget(Line::from(keys).centered().dim(), keys_area);
 }
 
 /// Two rows of the code in each line of text, black on white in every terminal.
-fn code(link: &str) -> Result<Text<'static>, String> {
+fn draw_code(link: &str) -> Result<Text<'static>, String> {
     /// The white edge that cameras need.
     const EDGE: usize = 3;
     let code = qrcode::QrCode::with_error_correction_level(link, qrcode::EcLevel::L)
@@ -357,7 +364,7 @@ mod tests {
 
     #[test]
     fn the_code_is_a_white_square_with_dots() {
-        let code = code("http://192.168.100.200:8765/abcdefghijkmnpqr").unwrap();
+        let code = draw_code("http://192.168.100.200:8765/abcdefghijkmnpqr").unwrap();
         // It has to fit into a small terminal, together with four lines.
         assert!(
             code.width() <= 80 && code.height() <= 19,
