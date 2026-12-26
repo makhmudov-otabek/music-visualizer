@@ -20,7 +20,8 @@ use tungstenite::{
     protocol::{Role, WebSocketConfig},
 };
 
-const PAGE: &str = include_str!("page.html");
+use super::shaders::page;
+
 /// Always the same one if it is free, so that a firewall needs only one rule.
 pub const PORT: u16 = 8765;
 /// More connections than this at a time are turned away.
@@ -30,6 +31,8 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// How many pictures may be on their way to a phone. A slow network then leaves some out
 /// instead of showing all of them late.
 const ON_THEIR_WAY: usize = 3;
+/// What is told about each song: its title and its cover.
+const ABOUT: usize = 2;
 
 pub struct Server {
     pub address: SocketAddr,
@@ -51,7 +54,7 @@ struct Shared {
 struct Newest {
     number: u64,
     music: Arc<[u8]>,
-    song: Arc<[u8]>,
+    about: [Arc<[u8]>; ABOUT],
 }
 
 impl Server {
@@ -103,14 +106,16 @@ impl Server {
         Duration::from_micros(u64::from(self.shared.way.load(Ordering::Relaxed)) / 2)
     }
 
+    /// Sends this along with the next music, and to every phone that comes later.
+    pub fn tell(&self, about: [Vec<u8>; ABOUT]) {
+        self.shared.lock().about = about.map(Arc::from);
+    }
+
     /// Sends this to all phones, or something newer to those that can't keep up.
-    pub fn send(&self, music: Vec<u8>, song: Vec<u8>) {
+    pub fn send(&self, music: Vec<u8>) {
         let mut newest = self.shared.lock();
         newest.number += 1;
         newest.music = music.into();
-        if *newest.song != *song {
-            newest.song = song.into();
-        }
         drop(newest);
         self.shared.arrived.notify_all();
     }
@@ -193,7 +198,7 @@ fn answer(mut stream: TcpStream, secret: &str, shared: &Arc<Shared>) -> io::Resu
         return respond(&mut stream, "404 Not Found", "Nothing here.");
     }
     if !music {
-        return respond(&mut stream, "200 OK", PAGE);
+        return respond(&mut stream, "200 OK", &page());
     }
     let key = lines.find_map(|line| {
         let (name, value) = line.split_once(':')?;
@@ -229,7 +234,11 @@ fn read_head(stream: &mut TcpStream) -> io::Result<String> {
 
 /// The page may only run its own script and talk to this program.
 fn respond(stream: &mut TcpStream, status: &str, body: &str) -> io::Result<()> {
-    let kind = if body == PAGE { "html" } else { "plain" };
+    let kind = if body.starts_with('<') {
+        "html"
+    } else {
+        "plain"
+    };
     write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: text/{kind}; charset=utf-8\r\n\
@@ -273,7 +282,7 @@ fn send_all(
 ) -> Result<(), tungstenite::Error> {
     let gone = || io::Error::from(io::ErrorKind::TimedOut);
     let mut phone = WebSocket::from_raw_socket(stream, Role::Server, None);
-    let mut song = None;
+    let mut told = [const { None }; ABOUT];
     let mut number = 0;
     let mut sent = VecDeque::new();
     loop {
@@ -295,9 +304,12 @@ fn send_all(
         }
         let newest = shared.after(number)?;
         number = newest.number;
-        if song.as_ref() != Some(&newest.song) {
-            phone.write(Message::binary(newest.song.to_vec()))?;
-            song = Some(newest.song);
+        for (told, about) in told.iter_mut().zip(newest.about) {
+            let known = told.as_ref().is_some_and(|told| Arc::ptr_eq(told, &about));
+            if !known && !about.is_empty() {
+                phone.write(Message::binary(about.to_vec()))?;
+                *told = Some(about);
+            }
         }
         sent.push_back(Instant::now());
         phone.send(Message::binary(newest.music.to_vec()))?;
@@ -322,7 +334,7 @@ mod tests {
         let secret = server.secret.clone();
         assert_eq!(secret.len(), 16);
         assert_ne!(secret, super::secret().unwrap());
-        assert!(ask(&server, &format!("/{secret}")).ends_with(PAGE));
+        assert!(ask(&server, &format!("/{secret}")).ends_with(&page()));
         let short = &secret[..15];
         for wrong in [
             "/",
@@ -339,18 +351,20 @@ mod tests {
     #[test]
     fn a_phone_gets_the_song_and_the_newest_music() {
         let server = Server::start(Ipv4Addr::LOCALHOST).unwrap();
-        server.send(vec![1, 1], vec![2, 7]);
+        server.tell([vec![2, 7], vec![3, 8]]);
+        server.send(vec![1, 1]);
         let stream = TcpStream::connect(server.address).unwrap();
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
         let link = server.link().replace("http", "ws") + "/music";
         let (mut phone, _) = tungstenite::client(link, stream).unwrap();
         let mut read = || phone.read().unwrap().into_data().to_vec();
         assert_eq!(read(), [2, 7]);
+        assert_eq!(read(), [3, 8]);
         assert_eq!(read(), [1, 1]);
         assert_eq!(server.phones(), 1);
         // It doesn't answer, so only some are sent, and then the newest one.
         for number in 2..50 {
-            server.send(vec![1, number], vec![2, 7]);
+            server.send(vec![1, number]);
             thread::sleep(Duration::from_millis(2));
         }
         let seen = [read(), read()];
@@ -361,7 +375,7 @@ mod tests {
 
         drop(phone);
         for number in 0..200 {
-            server.send(vec![1, number], vec![2, 7]);
+            server.send(vec![1, number]);
             thread::sleep(Duration::from_millis(5));
             if server.phones() == 0 {
                 return;

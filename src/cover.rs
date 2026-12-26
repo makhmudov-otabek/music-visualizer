@@ -5,7 +5,7 @@ use std::{
     path::PathBuf, sync::Arc,
 };
 
-use image::{ImageReader, Limits};
+use image::{DynamicImage, ImageReader, Limits, RgbaImage, codecs::jpeg::JpegEncoder};
 
 use crate::{
     color::{Lab, Rgb},
@@ -36,16 +36,22 @@ pub fn read(address: &str) -> Option<Arc<Cover>> {
     let small = whole.thumbnail(64, 64).to_rgba8();
     let seen = small.pixels().filter(|pixel| pixel.0[3] > 127);
     let colors = pick(seen.map(|pixel| [pixel.0[0], pixel.0[1], pixel.0[2]]))?;
+    let square = square(&whole);
+    let mut file = Vec::new();
+    let rgb = DynamicImage::from(square.clone()).into_rgb8();
+    JpegEncoder::new_with_quality(&mut file, 85)
+        .encode_image(&rgb)
+        .ok()?;
     Some(Arc::new(Cover {
         colors,
         #[cfg(feature = "window")]
-        picture: square(&whole),
+        picture: square.into_raw(),
+        file: file.into(),
     }))
 }
 
 /// The middle of the picture. Where it can be seen through, it gets black.
-#[cfg(feature = "window")]
-fn square(whole: &image::DynamicImage) -> Vec<u8> {
+fn square(whole: &DynamicImage) -> RgbaImage {
     let filter = image::imageops::FilterType::Triangle;
     let mut square = whole
         .resize_to_fill(Cover::SIDE, Cover::SIDE, filter)
@@ -55,7 +61,7 @@ fn square(whole: &image::DynamicImage) -> Vec<u8> {
         let on_black = |part: u8| (u16::from(part) * u16::from(opaque) / 255) as u8;
         pixel.0 = [on_black(r), on_black(g), on_black(b), 255];
     }
-    square.into_raw()
+    square
 }
 
 /// The path in an address such as `file:///home/me/My%20Music/cover.png`.
@@ -182,6 +188,9 @@ mod tests {
             let colors = cover.colors;
             #[cfg(feature = "window")]
             assert_eq!(cover.picture.len() as u32, 4 * Cover::SIDE * Cover::SIDE);
+            let file = image::load_from_memory(&cover.file).unwrap();
+            assert_eq!(file.width(), Cover::SIDE);
+            assert!(cover.file.len() < 100_000);
             for wanted in 0..3 {
                 let strongest = |color: &Rgb| (0..3).max_by_key(|i| color[*i]) == Some(wanted);
                 assert!(colors.iter().any(strongest), "{name}: {colors:?}");

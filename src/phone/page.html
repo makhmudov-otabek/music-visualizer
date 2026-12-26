@@ -12,19 +12,26 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     text-shadow: 0 0 .4rem #000;
   }
-  #song { top: calc(env(safe-area-inset-top) + .8rem); }
+  #song { bottom: calc(env(safe-area-inset-bottom) + .8rem); }
+  /* The bars stand at the bottom. */
+  .bars #song { top: calc(env(safe-area-inset-top) + .8rem); bottom: auto; }
   #song b { display: block; font-size: 1.2rem; overflow: hidden; text-overflow: ellipsis; }
   #state { top: 45%; }
 </style>
-<canvas></canvas>
+<canvas id="bars"></canvas>
+<canvas id="shaders" hidden></canvas>
 <div id="song"><b></b><span></span></div>
 <div id="state">Connecting…</div>
+<!-- shaders -->
 <script>
 "use strict";
-const canvas = document.querySelector("canvas"), paint = canvas.getContext("2d");
+const flat = document.querySelector("#bars"), paint = flat.getContext("2d");
+const deep = document.querySelector("#shaders");
 const title = document.querySelector("#song b"), artist = document.querySelector("#song span");
 const state = document.querySelector("#state");
 let music = null;
+// The cover that is wanted, the one that is shown, and how visible that is.
+let wanted = null, shown = null, visible = 0;
 
 function connect() {
   const socket = new WebSocket(`ws://${location.host}${location.pathname}/music`);
@@ -40,6 +47,8 @@ function connect() {
       const [name, by] = new TextDecoder().decode(bytes.subarray(1)).split("\n");
       title.textContent = name;
       artist.textContent = by || "";
+    } else if (bytes[0] === 3) {
+      follow(bytes.subarray(1));
     }
   };
   socket.onclose = () => {
@@ -49,12 +58,32 @@ function connect() {
   };
 }
 
+// Reads a cover. One that comes later wins, even if it is ready first.
+let covers = 0;
+async function follow(file) {
+  const number = ++covers;
+  let picture = null;
+  if (file.length) {
+    try {
+      picture = await createImageBitmap(new Blob([file], { type: "image/jpeg" }));
+    } catch (error) {
+      console.error(error);
+    }
+  }
+  if (number === covers) wanted = picture;
+}
+
+const PICTURES = ["halo", "aurora", "tunnel", "bars"];
+const BARS = 128, WAVES = 256;
+
 // The same order as in src/phone/mod.rs.
 function read(bytes) {
-  const colors = [0, 1, 2, 3].map(i => Array.from(bytes.subarray(4 + 3 * i, 7 + 3 * i)));
-  const view = new DataView(bytes.buffer), bars = [];
-  for (let at = 16; at < bytes.length; at += 2) bars.push(view.getUint16(at, true) / 65535);
-  return { pulse: bytes[1] / 255, calm: bytes[2], beat: bytes[3], colors, bars };
+  const colors = [0, 1, 2, 3].map(i => Array.from(bytes.subarray(5 + 3 * i, 8 + 3 * i)));
+  const view = new DataView(bytes.buffer), bars = [], waves = [];
+  for (let i = 0; i < BARS; i++) bars.push(view.getUint16(17 + 2 * i, true) / 65535);
+  for (let i = 0; i < WAVES; i++) waves.push(view.getInt16(17 + 2 * (BARS + i), true) / 32767);
+  const picture = PICTURES[bytes[4]];
+  return { pulse: bytes[1] / 255, calm: bytes[2], beat: bytes[3], picture, colors, bars, waves };
 }
 
 const mix = (from, to, part) => from.map((value, i) => value + (to[i] - value) * part);
@@ -67,15 +96,19 @@ function color(note, light) {
   return `rgb(${mix(background, hue, Math.min(light, 1)).map(Math.round)})`;
 }
 
-function draw() {
-  requestAnimationFrame(draw);
-  const scale = Math.min(devicePixelRatio, 2);
-  const width = Math.round(innerWidth * scale), height = Math.round(innerHeight * scale);
+// Fits a canvas to the screen, with this many of its pixels for each unit of the page.
+function fit(canvas, scale) {
+  const width = Math.max(Math.round(innerWidth * scale), 1);
+  const height = Math.max(Math.round(innerHeight * scale), 1);
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
   }
-  if (!music) return paint.clearRect(0, 0, width, height);
+  return [width, height];
+}
+
+function drawBars() {
+  const [width, height] = fit(flat, Math.min(devicePixelRatio, 2));
   paint.fillStyle = `rgb(${music.colors[3]})`;
   paint.fillRect(0, 0, width, height);
   // An upright phone has place for fewer bars, so some share one.
@@ -94,7 +127,196 @@ function draw() {
   }
 }
 
+// Draws with the shaders of the window. Does the same as src/window/painter.rs.
+class Painter {
+  constructor(gl) {
+    this.gl = gl;
+    if (!gl.getExtension("EXT_color_buffer_float") && !gl.getExtension("EXT_color_buffer_half_float")) {
+      throw new Error("no place for bright light");
+    }
+    // One triangle that is big enough to cover the whole picture.
+    const corners = this.shader(gl.VERTEX_SHADER, `#version 300 es
+      void main() {
+        gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0);
+      }`);
+    this.programs = {};
+    for (const { id, textContent } of document.querySelectorAll("script[type=x-shader]")) {
+      const program = gl.createProgram();
+      gl.attachShader(program, corners);
+      gl.attachShader(program, this.shader(gl.FRAGMENT_SHADER, textContent));
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        throw new Error(`${id}: ${gl.getProgramInfoLog(program)}`);
+      }
+      gl.useProgram(program);
+      gl.uniformBlockBinding(program, gl.getUniformBlockIndex(program, "Music_block_0Fragment"), 0);
+      ["_group_0_binding_1_fs", "_group_1_binding_0_fs", "_group_1_binding_1_fs"].forEach(
+        (name, place) => gl.uniform1i(gl.getUniformLocation(program, name), place));
+      this.programs[id] = program;
+    }
+    // The struct Music in common.wgsl.
+    this.numbers = new Float32Array(412);
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, gl.createBuffer());
+    gl.bufferData(gl.UNIFORM_BUFFER, this.numbers.byteLength, gl.DYNAMIC_DRAW);
+    gl.bindVertexArray(gl.createVertexArray());
+    this.cover = this.texture(1);
+    // The title is text on the page, so the one in the picture stays empty.
+    this.texture(2);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    this.canvases = [];
+    this.time = this.travel = 0;
+    this.sinceBeat = 1e6;
+    this.beat = null;
+    this.uploaded = null;
+  }
+
+  shader(kind, text) {
+    const gl = this.gl, shader = gl.createShader(kind);
+    gl.shaderSource(shader, text);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(shader));
+    }
+    return shader;
+  }
+
+  texture(place) {
+    const gl = this.gl, texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + place);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
+  }
+
+  // Two pictures. Each is drawn while looking at the other, which is the one before.
+  resize(width, height) {
+    const gl = this.gl;
+    this.size = [width, height];
+    for (const { texture, frame } of this.canvases) {
+      gl.deleteTexture(texture);
+      gl.deleteFramebuffer(frame);
+    }
+    this.canvases = [0, 1].map(() => {
+      const texture = this.texture(0), frame = gl.createFramebuffer();
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, width, height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 1]);
+      return { texture, frame };
+    });
+  }
+
+  draw(passed, scale) {
+    const gl = this.gl, numbers = this.numbers;
+    const [width, height] = fit(gl.canvas, scale);
+    if (!this.size || this.size[0] !== width || this.size[1] !== height) this.resize(width, height);
+    if (shown && this.uploaded !== shown) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.cover);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, shown);
+      this.uploaded = shown;
+    }
+
+    this.time = (this.time + passed) % 3600;
+    this.sinceBeat = this.beat === music.beat ? this.sinceBeat + passed : 0;
+    this.beat = music.beat;
+    const loudness = music.bars.reduce((sum, bar) => sum + bar) / BARS;
+    const speed = (0.35 + 2.2 * loudness + 1.6 * music.pulse) * (1 - 0.7 * music.calm);
+    this.travel = (this.travel + speed * passed) % 4096;
+    numbers.set([width, height, this.time, passed, music.pulse, this.sinceBeat, loudness, music.calm]);
+    music.colors.forEach((color, i) =>
+      numbers.set([...color.map(part => (part / 255) ** 2.2), 1], 8 + 4 * i));
+    numbers.set(music.bars, 24);
+    numbers.set(music.waves, 24 + BARS);
+    numbers.set([this.travel, visible, 0, 0], 24 + BARS + WAVES);
+    gl.bufferSubData(gl.UNIFORM_BUFFER, 0, numbers);
+
+    gl.viewport(0, 0, width, height);
+    const [before, now] = this.canvases;
+    this.pass(music.picture, before.texture, now.frame);
+    this.pass("final", now.texture, null);
+    this.canvases.reverse();
+  }
+
+  pass(name, before, frame) {
+    const gl = this.gl;
+    gl.useProgram(this.programs[name]);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, before);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+}
+
+// Phones that can't run the shaders show the bars instead.
+let painter = null;
+function start() {
+  painter = null;
+  try {
+    const gl = deep.getContext("webgl2", { alpha: false, antialias: false, depth: false });
+    if (gl) painter = new Painter(gl);
+  } catch (error) {
+    console.error(error);
+  }
+}
+deep.addEventListener("webglcontextlost", event => {
+  event.preventDefault();
+  painter = null;
+});
+deep.addEventListener("webglcontextrestored", start);
+
+// Phones have many pixels. If one is too slow for them, it draws fewer.
+const quality = {
+  scale: Math.min(devicePixelRatio, 2), before: null, done: false, count: 0, time: 0,
+  see(passed) {
+    // A break, such as another app, says nothing about the speed.
+    if (this.done || passed > 0.25) return;
+    this.count++;
+    this.time += passed;
+    if (this.time < 2) return;
+    const rate = this.count / this.time;
+    this.count = this.time = 0;
+    if (this.before && rate < this.before.rate * 1.1) {
+      // Fewer pixels didn't help, so something else limits it.
+      this.scale = this.before.scale;
+      this.done = true;
+    } else if (rate < 50 && this.scale > 0.75) {
+      this.before = { rate, scale: this.scale };
+      this.scale = Math.max(this.scale * 0.75, 0.75);
+    } else {
+      this.done = true;
+    }
+  },
+};
+
+let last = performance.now();
+function draw(now) {
+  requestAnimationFrame(draw);
+  const real = Math.max(now - last, 0) / 1000;
+  // After a long break, don't leap.
+  const passed = Math.min(real, 0.1);
+  last = now;
+  const shaders = music !== null && painter !== null && music.picture !== "bars";
+  document.documentElement.className = music && !shaders ? "bars" : "";
+  deep.hidden = !shaders;
+  flat.hidden = shaders || !music;
+  if (!music) return;
+  // One cover fades out before the next one fades in.
+  visible = Math.min(Math.max(visible + (shown === wanted ? passed : -passed) / 0.6, 0), 1);
+  if (visible === 0) shown = wanted;
+  if (shaders) {
+    painter.draw(passed, quality.scale);
+    quality.see(real);
+  } else {
+    drawBars();
+  }
+}
+
+start();
 connect();
-draw();
+requestAnimationFrame(draw);
 </script>
 </html>

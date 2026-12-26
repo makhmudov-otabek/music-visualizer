@@ -141,8 +141,8 @@ Step 1: the connection
 
 Step 2: the pictures
 
-- [ ] Halo, aurora and tunnel on the phone, from the same shaders
-- [ ] The cover inside the halo
+- [x] Halo, aurora and tunnel on the phone, from the same shaders
+- [x] The cover inside the halo
 
 Step 3: comfort
 
@@ -195,4 +195,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 8, step 2: the pictures on the phone.
+Milestone 8, step 3: comfort on the phone.

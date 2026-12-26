@@ -13,7 +13,6 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
 use crate::{beat::Beat, motion::Motion, song::Song, theme::Theme};
 
-#[cfg(feature = "window")]
 pub use wave::Wave;
 
 /// Everything a visual can show in one frame.
@@ -70,7 +69,7 @@ fn note_at(place: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod testing {
+pub mod testing {
     use super::*;
 
     pub const FRAME: Duration = Duration::from_millis(16);

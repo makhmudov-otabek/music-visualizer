@@ -40,6 +40,10 @@ cpal = { version = "0.18.2", features = ["pulseaudio"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 zbus = { version = "6.9.0", default-features = false, features = ["default-rt"] }
 
+# Translates the shaders for browsers, in a test.
+[dev-dependencies]
+naga = { version = "31.0.1", features = ["glsl-out", "wgsl-in"] }
+
 [profile.release]
 lto = true
 strip = true

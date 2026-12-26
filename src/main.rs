@@ -189,14 +189,15 @@ fn start(options: Options) -> Result<(), String> {
         Source::TestBeat(tempo) => play(Drums::new(tempo), "Test beat"),
     };
     let mut player = Player::new(news, songs, &config);
+    let style = |names: &[&str]| config::find(names, config.style.as_ref()?);
     if options.phone {
+        let picture = style(&WINDOW_VISUALS).unwrap_or(0);
         let mut terminal = ratatui::init();
-        let result = phone::show(&mut terminal, &mut player);
+        let result = phone::show(&mut terminal, &mut player, picture);
         ratatui::restore();
         return result;
     }
     let names: Vec<&str> = visuals::all(None).iter().map(|v| v.name()).collect();
-    let style = |names| config::find(names, config.style.as_ref()?);
     let mut chosen = Chosen {
         terminal: style(&names).unwrap_or(0),
         window: style(&WINDOW_VISUALS).unwrap_or(0),

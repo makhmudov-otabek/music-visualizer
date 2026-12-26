@@ -74,13 +74,17 @@ music-visualizer --phone
 
 Scan the code in the terminal with a phone or tablet in the same network, and it becomes a
 second screen for the music on your computer. Nothing has to be installed on it, and
-several can join.
+several can join. `←` and `→` on the computer switch between Halo, Aurora, Tunnel and Bars.
+
+The phone draws the pictures itself, with the same shaders as the window. If it is too slow
+for that, it draws them with fewer pixels. A browser without WebGL 2 shows Bars.
 
 If the page doesn't open, a firewall on your computer may block port 8765. The program
 shows what to do. Networks for guests often keep devices apart, and then it can't work.
 
-Only the height of the bars, the beat, the colors and the title are sent, not the sound.
-They aren't encrypted, so use it in networks you trust. The address has a secret part that
+What is sent: the height of the bars, the shape of the wave, the beat, the colors, and the
+title and the cover of the song. The sound itself stays on the computer. Nothing is
+encrypted, so use it in networks you trust. The address has a secret part that
 is new each time. The program answers nobody who doesn't know it, and only while it runs
 with `--phone`.
 
